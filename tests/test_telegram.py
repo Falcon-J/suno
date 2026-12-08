@@ -31,6 +31,15 @@ class FakeBolna:
     def list_dispositions(self, agent_id):
         return []
 
+    def list_phone_numbers(self):
+        return getattr(self, "numbers", [])
+
+    def set_inbound_agent(self, agent_id, phone_number_id):
+        self.linked = (agent_id, phone_number_id)
+        for n in getattr(self, "numbers", []):
+            if n["id"] == phone_number_id:
+                n["agent_id"] = agent_id
+
     def get_agent(self, agent_id):
         return self.created[-1] if self.created else {}
 
@@ -264,3 +273,14 @@ def test_unexpected_error_is_reported_not_swallowed(tmp_path):
     _, _, cmds, _ = make(tmp_path, bolna=Broken())
     cmds.handle("/setup")
     assert "TimeoutError" in cmds.handle("/sync")
+
+
+def test_number_links_the_only_number_and_shows_forwarding_codes(tmp_path):
+    _, _, cmds, bolna = make(tmp_path)
+    cmds.handle("/setup")
+    assert "No phone number" in cmds.handle("/number")
+    bolna.numbers = [{"id": "pn-1", "phone_number": "+912240001234", "agent_id": None}]
+    out = cmds.handle("/number")
+    assert bolna.linked == ("agent-123", "pn-1")
+    assert "**61*+912240001234**15#" in out and "##67#" in out
+    assert "already linked" in cmds.handle("/number")

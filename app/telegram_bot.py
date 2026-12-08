@@ -35,6 +35,7 @@ COMMANDS = [
     ("testcall", "Suno calls you so you can play a caller"),
     ("debug", "Latency per turn: /debug <execution_id>"),
     ("trace", "What Suno did on a call, tools included: /trace [id]"),
+    ("number", "Link your Bolna number and get forwarding codes"),
     ("setup", "Create your Suno agent on Bolna"),
     ("sync", "Push the latest prompt and settings to Bolna"),
     ("help", "What Suno can do"),
@@ -151,6 +152,7 @@ class TelegramCommands:
             "/calls": self.calls,
             "/debug": self.debug,
             "/trace": self.trace,
+            "/number": self.number,
             "/testcall": self.testcall,
         }.get(cmd)
         if handler is None:
@@ -440,6 +442,50 @@ class TelegramCommands:
         if not shown:
             lines.append("No tool calls in this call: the LLM never used ask_owner or the transfer.")
         return "\n".join(lines)
+
+    def number(self, args: list[str]) -> str:
+        """List Bolna numbers, link one to Suno for inbound calls, and show the forwarding codes."""
+        bolna = self.bolna_factory()
+        agent = self.agent_id(bolna)
+        if not agent:
+            return "No agent yet. Send /setup first."
+        data = bolna.list_phone_numbers() or []
+        nums = data.get("data", data) if isinstance(data, dict) else data
+        nums = [n for n in (nums if isinstance(nums, list) else []) if isinstance(n, dict) and n.get("phone_number")]
+        if not nums:
+            return (
+                "No phone number on your Bolna account yet.\n\n"
+                "Buy one in the Bolna dashboard → Phone numbers ($5/month). Pick an <b>Indian</b> number so "
+                "forwarding from your SIM is a normal local call (Indian numbers need KYC). Then send /number again."
+            )
+        pick = None
+        if args and args[0].lower() == "link" and len(args) > 1:
+            want = normalize_number("".join(args[1:]))
+            pick = next((n for n in nums if normalize_number(str(n["phone_number"])) == want), None)
+            if pick is None:
+                return f"{e(want)} isn't on your Bolna account."
+        elif len(nums) == 1:
+            pick = nums[0]
+        if pick is None:
+            listing = "\n".join(
+                f"• {e(str(n['phone_number']))}{' ✅ Suno' if n.get('agent_id') == agent else ''}" for n in nums
+            )
+            return f"Your Bolna numbers:\n{listing}\n\nLink one with /number link +91…"
+        if pick.get("agent_id") != agent:
+            bolna.set_inbound_agent(agent, str(pick["id"]))
+            self._set_kv("suno_number", str(pick["phone_number"]))
+            head = f"✅ Linked <b>{e(str(pick['phone_number']))}</b> to Suno. Calls to it are answered by Suno now."
+        else:
+            head = f"✅ <b>{e(str(pick['phone_number']))}</b> is already linked to Suno."
+        local = re.sub(r"[^\d+]", "", str(pick["phone_number"]))  # full +91… works in GSM forwarding codes
+        return (
+            f"{head}\n\n<b>Now set forwarding on your phone</b> (dial each, press call):\n"
+            f"• Calls you don't answer in 15 s: <code>**61*{e(local)}**15#</code>\n"
+            f"• Calls you decline: <code>**67*{e(local)}#</code>\n"
+            "Skip the second one if you want a decline to stay a real decline.\n"
+            "Turn off: <code>##61#</code> and <code>##67#</code>\n\n"
+            "Then have a friend call you and let it ring. Suno answers and asks you here."
+        )
 
     def testcall(self, args: list[str]) -> str:
         to = normalize_number("".join(args)) if args else self.s.owner_phone
