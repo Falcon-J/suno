@@ -113,6 +113,11 @@ class TelegramCommands:
             return handler(args)
         except BolnaError as err:
             log.warning("bolna error: %s", err)
+            if "verified phone numbers" in str(err):
+                return (
+                    "Bolna trial accounts can only call verified numbers. Verify your number in the Bolna "
+                    "dashboard, or use the agent's browser test call there instead."
+                )
             return f"Bolna said no:\n<code>{e(str(err)[:400])}</code>"
 
     # ---------- commands ----------

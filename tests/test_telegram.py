@@ -118,3 +118,17 @@ def test_telegram_endpoint_auth_and_owner_only(tmp_path):
     # a contact saved from Telegram is used by /lookup
     r = client.get("/lookup", params={"contact_number": "9800000001"}, headers={"Authorization": "Bearer lt"})
     assert r.json()["is_vip"] == "yes" and r.json()["caller_name"] == "Aai"
+
+
+def test_trial_account_error_is_explained(tmp_path):
+    from agent.bolna import BolnaError
+
+    class TrialBolna(FakeBolna):
+        def make_call(self, *a, **k):
+            raise BolnaError(
+                'POST /call -> 400: {"message":"Trial accounts can only make calls to verified phone numbers."}'
+            )
+
+    _, _, cmds, _ = make(tmp_path, TrialBolna())
+    cmds.handle("/setup")
+    assert "verify your number" in cmds.handle("/testcall").lower()
