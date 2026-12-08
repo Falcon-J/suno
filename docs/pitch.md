@@ -53,4 +53,4 @@ These came from real calls, found with `/executions/{id}/log`:
 
 ## Status
 
-Verified on real phone calls via `/testcall`: Hinglish conversation, caller variables, the agent calling `ask_owner`, and Telegram summaries with the recording. Live screening was debugged from a real call's raw log (bug 1 above). Real inbound forwarding needs a Bolna number, and `/number` wires it up in one step.
+Verified on real phone calls via `/testcall`: Hinglish conversation, caller variables, the live 🔔 Telegram card with countdown and buttons, and Telegram summaries with the recording. Live screening was debugged from a real call's raw log (bug 1 above). Real inbound forwarding needs a Bolna number, and `/number` wires it up in one step.
