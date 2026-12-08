@@ -6,7 +6,9 @@
 
 Agents that call *on your behalf* already exist. Suno is the other end of that call.
 
-> 🎥 Demo video: _add link_ · 📞 Try it: _add browser-call link_
+> **Pitch:** [Suno as a one-click Bolna template, plus product feedback from building it](docs/pitch.md)
+>
+> 🎥 Demo video: _add link_
 
 ## What it does
 
@@ -112,6 +114,15 @@ No laptop needed after deploy. On startup the app registers its own Telegram web
 | `/trace [execution_id]` | Whether the live agent has its tools, and every tool call Bolna logged on the call (last call by default) |
 | `/testcall [number]` | Suno rings you so you can play a caller |
 
+## 60-second demo
+
+1. In Telegram, send `/screen on`, then `/testcall`.
+2. Pick up and play a caller: "Hi, I'm Rahul from HDFC, calling about your credit card."
+3. Suno says "One moment, let me check if they're free." A 🔔 card with a countdown appears in Telegram.
+4. Tap **📩 Message**. Suno takes the message, and the card offers **🙋 Take it myself instead**.
+5. Hang up. The summary arrives with the recording, plus ⭐ VIP and 🚫 Block buttons.
+6. Send `/trace` to see every tool call Bolna made on that call.
+
 ## Engineering notes
 
 The interesting parts are the edges, not the happy path:
@@ -158,7 +169,7 @@ What happens when a Bolna outbound agent calls Suno? Both greet at once, the cal
 cp .env.example .env              # fill in your details
 cp contacts.example.yaml contacts.yaml
 pip install -r requirements-dev.txt
-pytest                            # 52 tests
+pytest                            # 61 tests
 uvicorn app.main:get_app --factory --reload
 ```
 
@@ -183,6 +194,6 @@ agent/      Bolna agent as code: prompt, config, extractions, API client, setup 
 app/        FastAPI: /lookup, /tools/ask_owner, /webhook, /calls, /telegram, storage, Telegram bot, screening
 evals/      golden calls, simulator, LLM judge, scoreboard
 scripts/    debug_call (latency report), agent_to_agent (experiment)
-docs/       debugging guide, agent-to-agent write-up
-tests/      52 tests: lookup, live screening, webhook idempotency and ordering, parsing, config, evals, Telegram control
+docs/       pitch, debugging guide, agent-to-agent write-up, free tier
+tests/      61 tests: lookup, live screening, webhook idempotency and ordering, parsing, config, evals, Telegram control
 ```
