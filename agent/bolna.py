@@ -23,7 +23,12 @@ class Bolna:
         r = self.client.request(method, path, **kw)
         if r.status_code >= 400:
             raise BolnaError(f"{method} {path} -> {r.status_code}: {r.text[:500]}")
-        return r.json() if r.content else None
+        if not r.content:
+            return None
+        try:
+            return r.json()
+        except ValueError:  # some endpoints answer 200 with plain text
+            return r.text
 
     # agents
     def create_agent(self, payload: dict) -> dict:

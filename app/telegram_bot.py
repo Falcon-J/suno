@@ -156,7 +156,10 @@ class TelegramCommands:
             return "Unknown command.\n\n" + HELP
         try:
             return handler(args)
-        except BolnaError as err:
+        except Exception as err:
+            if not isinstance(err, BolnaError):
+                log.exception("command %s failed", cmd)
+                return f"⚠️ {e(cmd)} failed: <code>{e(type(err).__name__)}: {e(str(err)[:300])}</code>"
             log.warning("bolna error: %s", err)
             if "verified phone numbers" in str(err):
                 return (
@@ -219,16 +222,27 @@ class TelegramCommands:
         if not agent:
             return "No agent yet. Send /setup."
         bolna.update_agent(agent, self.payload())
-        replaced = self._replace_dispositions(bolna, agent)
-        return f"✅ Synced prompt, settings and {replaced} extractions to <code>{e(agent)}</code>"
+        lines = [
+            f"✅ <b>Synced</b> to <code>{e(agent)}</code>",
+            "• Prompt and voice settings updated",
+            "• Tools: transfer_to_owner, ask_owner",
+        ]
+        try:
+            replaced = self._replace_dispositions(bolna, agent)
+            lines.append(f"• {replaced} extractions replaced")
+        except Exception as err:  # the agent itself is updated; extractions are a bonus
+            log.warning("disposition sync failed: %s", err)
+            lines.append(f"⚠️ Extractions not updated: {e(str(err)[:200])}")
+        lines.append(f"Live screening: {self.screening()} · try /testcall")
+        return "\n".join(lines)
 
     def _replace_dispositions(self, bolna: Bolna, agent: str) -> int:
         """Swap our extractions for the versions in the repo. Others on the agent are left alone."""
         ours = {d["name"] for d in DISPOSITIONS}
         data = bolna.list_dispositions(agent) or []
         rows = data.get("data", data) if isinstance(data, dict) else data
-        for row in rows or []:
-            if row.get("name") in ours and row.get("id"):
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict) and row.get("name") in ours and row.get("id"):
                 bolna.delete_disposition(row["id"])
         bolna.bulk_create_dispositions(agent, DISPOSITIONS)
         return len(DISPOSITIONS)

@@ -243,3 +243,24 @@ def test_trace_shows_agent_tools_and_tool_calls(tmp_path):
     out = cmds.handle("/trace ex-1")
     assert "ask_owner ✅" in out
     assert "tool request ask_owner" in out and "abc" in out
+
+
+def test_sync_always_replies_even_if_extractions_fail(tmp_path):
+    class Flaky(FakeBolna):
+        def list_dispositions(self, agent_id):
+            raise ValueError("boom")
+
+    _, _, cmds, _ = make(tmp_path, bolna=Flaky())
+    cmds.handle("/setup")
+    out = cmds.handle("/sync")
+    assert "Synced" in out and "Extractions not updated" in out
+
+
+def test_unexpected_error_is_reported_not_swallowed(tmp_path):
+    class Broken(FakeBolna):
+        def update_agent(self, agent_id, payload):
+            raise TimeoutError("read timed out")
+
+    _, _, cmds, _ = make(tmp_path, bolna=Broken())
+    cmds.handle("/setup")
+    assert "TimeoutError" in cmds.handle("/sync")

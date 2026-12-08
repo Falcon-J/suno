@@ -5,7 +5,9 @@
 """
 
 import hmac
+import html
 import logging
+import re
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Annotated, Any
@@ -247,9 +249,22 @@ def create_app(
 
     # ---------- Telegram control ----------
 
+    SLOW = {"/sync": "⏳ Syncing with Bolna…", "/setup": "⏳ Creating your agent…", "/trace": "⏳ Reading the call…"}
+
     def _run_command(text: str) -> None:
-        reply = commands.handle(text)
-        notifier.send(reply[:4000])
+        """Every command gets a reply, even when something breaks."""
+        cmd = (text or "").strip().split(" ")[0].split("@")[0].lower()
+        if cmd in SLOW:
+            notifier.send(SLOW[cmd], silent=True)
+        try:
+            reply = commands.handle(text)
+        except Exception as err:  # handle() catches command errors; this is the last net
+            log.exception("command failed")
+            reply = f"⚠️ Something went wrong: {type(err).__name__}"
+        if not notifier.send(reply[:4000]):
+            # Usually Telegram rejecting the HTML; send it as plain text instead.
+            plain = re.sub(r"<[^>]+>", "", reply)
+            notifier.send(html.unescape(plain)[:4000] or "Done.")
 
     @app.post("/telegram")
     async def telegram(
