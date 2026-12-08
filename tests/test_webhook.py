@@ -91,3 +91,14 @@ def test_caller_text_is_escaped(client, notifier):
     body["extracted_data"]["Suno"]["reason"] = {"subjective": "<script>alert(1)</script>"}
     client.post(HOOK, json=body)
     assert "<script>" not in notifier.sent[0][0]
+
+
+def test_ip_allowlist_does_not_block_tool_calls(settings, contacts, notifier):
+    """Bolna's webhook IPs don't cover custom function calls, so ask_owner relies on its token."""
+    settings.webhook_ip_allowlist = "13.203.39.153"
+    client = TestClient(create_app(settings, notifier, contacts, make_sessionmaker(settings.database_url)))
+    body = {"who": "R", "about": "x", "call_sid": "c-1"}
+    r = client.post(
+        f"/tools/ask_owner?token={settings.webhook_token}", json=body, headers={"x-forwarded-for": "1.2.3.4"}
+    )
+    assert r.status_code != 403

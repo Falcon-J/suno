@@ -131,7 +131,8 @@ def create_app(
         or "waiting" after a few seconds so the tool call never hits Bolna's timeout."""
         if not _token_ok(token, settings.webhook_token):
             raise HTTPException(401, "bad token")
-        _check_source(request)
+        # No IP allowlist here: Bolna's published IPs are for execution webhooks, and tool calls
+        # come from other addresses (seen live: every ask_owner got "ip not allowed"). The token guards it.
         try:
             body = await request.json()
         except ValueError:
