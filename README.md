@@ -53,9 +53,15 @@ sequenceDiagram
     participant Y as You
     C->>B: call (forwarded from your SIM, or a browser call)
     B->>P: GET /lookup?contact_number=… (Bearer)
-    P-->>B: {caller_name, relation, is_vip, greeting}
+    P-->>B: {caller_name, relation, is_vip, greeting, quiet_hours, screening}
     B->>C: "Hi Aai, I'm Omkar's AI assistant…"
-    alt VIP or emergency
+    opt live screening on
+        B->>P: POST /tools/ask_owner {who, about}
+        P->>Y: Telegram: Put through / Message / Decline
+        Y-->>P: tap
+        P-->>B: owner_decision
+    end
+    alt VIP, emergency or you tapped Put through
         B->>Y: transfer_call to your phone
     else message or spam
         B->>C: takes a message / declines
@@ -67,8 +73,8 @@ sequenceDiagram
 Three parts:
 
 1. **The Bolna agent, as code** ([`agent/`](agent)). Prompt in [`agent/prompt.md`](agent/prompt.md), config in [`agent/config.py`](agent/config.py), post-call extractions in [`agent/extractions.py`](agent/extractions.py). `python -m agent.setup_agent create` pushes it through Bolna's v2 agent API, so every prompt change is a reviewable diff.
-2. **A small FastAPI app** ([`app/`](app)): `/lookup` at call start, `/webhook` at call end, `/calls` to read the log.
-3. **Telegram** for the summaries.
+2. **A small FastAPI app** ([`app/`](app)): `/lookup` at call start, `/tools/ask_owner` during the call, `/webhook` at call end, `/telegram` for the bot, `/calls` to read the log.
+3. **Telegram** as the remote: live screening questions, call summaries and every setting.
 
 ### Bolna features used
 
@@ -77,6 +83,7 @@ Three parts:
 | Agent API (`POST /v2/agent`, `PUT`) | Agent lives in the repo, not only in the dashboard |
 | Inbound caller lookup (`ingest_source_config`, API source) | Personal greeting and VIP rules per caller |
 | `transfer_call` tool | Putting VIPs and emergencies through to your phone |
+| Custom function (`custom_task`, `%(call_sid)s` and lookup variables in `param`) | `ask_owner`: live screening on Telegram |
 | Extractions (dispositions, bulk create, test endpoint) | `call_bucket`, `caller_name`, `caller_org`, `reason`, `callback_number`, `urgency`, `caller_is_ai` |
 | Execution webhooks | Store the call and trigger the summary |
 | Execution debug bundle (`/executions/{id}/debug`) | Per-turn latency report |
@@ -111,6 +118,7 @@ The interesting parts are the edges, not the happy path:
 - **Reply fast, work later.** The webhook commits and returns, then sends the summary in a background task, so Bolna never times out waiting on Telegram.
 - **The lookup has a hard latency budget.** Bolna falls back to no data if `/lookup` is slow, so it only reads an in-memory contact book, normalises Indian number formats (`98…`, `098…`, `+91 98…`), and returns explicit defaults for unknown callers instead of a 404, so the prompt never sees `NULL`.
 - **Security.** Bearer tokens on `/lookup` and `/calls` (constant-time compare), a secret token on the webhook URL, optional allowlist of Bolna's webhook IPs, HTML-escaping of everything a caller said before it goes to Telegram.
+- **A human in the loop inside a 10-second tool budget.** `ask_owner` long-polls the database for up to 7 s, then answers `waiting` so Suno says "still checking" and asks again. After 25 s it times out to a message. Decisions are written with `UPDATE … WHERE decision = ''`, so the first answer wins and a late tap can't override a timeout. If Telegram is down the caller isn't held: it goes straight to a message.
 - **Time rules are computed, not guessed.** `/lookup` returns `local_time` and `quiet_hours: yes/no` in India time, so the model never does clock arithmetic.
 - **Unclear calls become messages.** If extraction can't decide, the call is kept as a message: losing a real call is worse than one extra line.
 
@@ -147,7 +155,7 @@ What happens when a Bolna outbound agent calls Suno? Both greet at once, the cal
 cp .env.example .env              # fill in your details
 cp contacts.example.yaml contacts.yaml
 pip install -r requirements-dev.txt
-pytest                            # 43 tests
+pytest                            # 52 tests
 uvicorn app.main:get_app --factory --reload
 ```
 
@@ -155,10 +163,13 @@ Then:
 
 1. Deploy (free): [`render.yaml`](render.yaml) for Render, or `docker compose up` anywhere. Use a free Neon or Supabase Postgres via `DATABASE_URL` if the host's disk isn't persistent.
 2. In Render → Environment add `BOLNA_API_KEY`, `OWNER_PHONE`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (and a Postgres `DATABASE_URL` so contacts survive restarts). Then send `/setup` to your bot. (Or locally: `python -m agent.setup_agent create`.)
-3. Test in the Bolna dashboard with a browser call.
-4. Optional: buy a number (`python -m agent.setup_agent numbers`, then `link <phone_number_id>`), and set call forwarding on your SIM for busy and unanswered calls (`**67*<number>#` and `**61*<number>#` on most Indian carriers).
+3. Keep it awake: Render's free tier sleeps after 15 minutes, and a sleeping app can't answer `/lookup` in time. Add a free [cron-job.org](https://cron-job.org) job that hits `/health` every 10 minutes.
+4. Test: `/testcall` makes Suno ring your phone, or `/testcall +91<friend>` rings a friend (trial accounts need the number verified in Bolna). Save the friend with `/vip` first to test the put-through, and keep `/screen on` to get the live question on Telegram while they talk.
+5. Optional: buy a number (`python -m agent.setup_agent numbers`, then `link <phone_number_id>`), and set call forwarding on your SIM for busy and unanswered calls (`**67*<number>#` and `**61*<number>#` on most Indian carriers).
 
-**Choosing which calls Suno takes:** your phone still rings for every call. Pick up the ones you want; **decline or ignore the rest and Suno answers**. That's carrier call forwarding, set once: `**67*<Suno number>#` (busy or declined) and `**61*<Suno number>**15#` (unanswered after 15 s). For a focus block, `**21*<Suno number>#` forwards everything and `##21#` turns it off.
+**Choosing which calls Suno takes:** your phone still rings for every call. Pick up the ones you want; **decline or ignore the rest and Suno answers**. That's carrier call forwarding, set once: `**67*<Suno number>#` (busy or declined) and `**61*<Suno number>**15#` (unanswered after 15 s). For a focus block, `**21*<Suno number>#` forwards everything and `##21#` turns it off. If you want a decline to stay a real decline, set only the no-answer code: then only calls you ignore reach Suno.
+
+With live screening on, nothing is decided behind your back: Suno answers, finds out who it is and why, and asks you on Telegram. Check on your first real forwarded call that the summary shows the caller's number and not yours; some carriers replace it when forwarding, and VIP matching depends on it.
 
 **Cost:** everything runs on free tiers; see [docs/free-tier.md](docs/free-tier.md). Bolna's $5 signup credit covers about 80 minutes of calls. A phone number for real inbound calls is the only paid part ($5 a month; Indian numbers need KYC).
 
@@ -166,9 +177,9 @@ Then:
 
 ```
 agent/      Bolna agent as code: prompt, config, extractions, API client, setup CLI
-app/        FastAPI: /lookup, /webhook, /calls, /telegram, storage, Telegram bot
+app/        FastAPI: /lookup, /tools/ask_owner, /webhook, /calls, /telegram, storage, Telegram bot, screening
 evals/      golden calls, simulator, LLM judge, scoreboard
 scripts/    debug_call (latency report), agent_to_agent (experiment)
 docs/       debugging guide, agent-to-agent write-up
-tests/      43 tests: lookup, webhook idempotency and ordering, parsing, config, evals, Telegram control
+tests/      52 tests: lookup, live screening, webhook idempotency and ordering, parsing, config, evals, Telegram control
 ```
