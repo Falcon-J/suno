@@ -6,7 +6,7 @@
 
 Every company is now putting voice agents on outbound calls: sales, collections, reminders, recruiters. All those calls land on a person's phone. Nobody builds the agent on the **receiving** end.
 
-Suno is that agent. Calls you don't take are forwarded to it. It finds out who is calling and why, then asks you on Telegram, live: **Take it myself / Message / Decline**. You tap, and it acts. If you don't tap, it takes a message. Every call ends in a one-line summary, so nothing gets lost.
+Suno is that agent. Calls you don't take are forwarded to it. It finds out who is calling and why, then asks you on Telegram, live: **Take it myself / Message / Decline**. You tap, and it acts. If you don't tap, it takes a message. Every call ends in a short summary, so nothing gets lost.
 
 ## Why it fits Bolna as a one-click template
 

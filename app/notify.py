@@ -21,7 +21,11 @@ def _mmss(seconds: int) -> str:
 
 
 def format_summary(call: CallSummary, known_name: str = "") -> str:
-    """Build the Telegram message (HTML parse mode). Every value from the call is escaped."""
+    """Build the Telegram message (HTML parse mode). Every value from the call is escaped.
+
+    A message must always say how to call back: when the caller said "this number" the
+    extraction is empty, so fall back to the number they called from.
+    """
     who = known_name or call.caller_name or call.from_number or "Unknown caller"
     if call.caller_org:
         who = f"{who}, {call.caller_org}"
@@ -29,16 +33,19 @@ def format_summary(call: CallSummary, known_name: str = "") -> str:
         who += " (AI agent)"
 
     label = LABELS.get(call.bucket, "📩 New message")
-    lines = [f"<b>{label}</b>", f"<b>{html.escape(who)}</b>"]
+    lines = [f"<b>{label}</b>", f"👤 <b>{html.escape(who)}</b>"]
     if call.reason:
-        lines.append(html.escape(call.reason))
-    details = []
-    if call.callback_number:
-        details.append(f"call back {html.escape(call.callback_number)}")
+        lines.append(f"💬 {html.escape(call.reason)}")
+    elif call.bucket == "message":
+        lines.append("💬 <i>No reason given</i>")
+
+    callback = call.callback_number or (call.from_number if call.bucket == "message" else "")
+    if callback:
+        same = not call.callback_number or callback == call.from_number
+        lines.append(f"📞 Call back: <code>{html.escape(callback)}</code>" + (" (same number)" if same else ""))
     if call.urgency and call.urgency.lower() not in ("", "low", "unclear", "na"):
-        details.append(f"urgency {html.escape(call.urgency.lower())}")
-    details.append(_mmss(call.duration_s))
-    lines.append(" · ".join(details))
+        lines.append(f"⚡ Urgency: {html.escape(call.urgency.lower())}")
+    lines.append(f"⏱ {_mmss(call.duration_s)}")
     return "\n".join(lines)
 
 
