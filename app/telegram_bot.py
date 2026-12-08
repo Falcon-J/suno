@@ -391,13 +391,46 @@ class TelegramCommands:
         if not execution_id:
             return "\n".join(lines + ["No calls logged yet. Use /trace <execution_id>."])
         lines.append(f"Call <code>{e(execution_id)}</code>")
+        try:
+            ex = bolna.get_execution(execution_id) or {}
+            lines.append(
+                f"Status: {e(str(ex.get('status', '?')))} · ended by: {e(str(ex.get('termination_reason') or '-'))}"
+            )
+            ctx = ex.get("context_details") or {}
+            udata = (ctx.get("recipient_data") or ctx.get("user_data") or {}) if isinstance(ctx, dict) else {}
+            if isinstance(udata, dict) and udata:
+                lines.append(
+                    f"Variables: screening={e(str(udata.get('screening', '?')))}, is_vip={e(str(udata.get('is_vip', '?')))}"
+                )
+        except Exception as err:
+            lines.append(f"(execution not readable: {e(str(err)[:120])})")
         data = bolna.get_execution_log(execution_id) or {}
         entries = data.get("data", data) if isinstance(data, dict) else data
+        entries = entries if isinstance(entries, list) else []
+        comps: dict[str, int] = {}
+        for entry in entries:
+            if isinstance(entry, dict):
+                comps[str(entry.get("component", "?"))] = comps.get(str(entry.get("component", "?")), 0) + 1
+        lines.append(
+            f"Log entries: {len(entries)} "
+            + (f"({e(', '.join(f'{k} {v}' for k, v in comps.items()))})" if comps else "")
+        )
+        if not entries:
+            return "\n".join(lines + ["The log is empty. If the call is still going, run /trace again after it ends."])
+        said = [
+            str(x.get("data", ""))[:120]
+            for x in entries
+            if isinstance(x, dict) and x.get("component") == "llm" and x.get("type") == "response"
+        ]
+        for text in said[-4:]:
+            lines.append(f"🗣 Suno: {e(text)}")
         shown = 0
-        for entry in entries or []:
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
             text = str(entry.get("data", ""))
             comp = entry.get("component", "")
-            if comp == "tool" or "ask_owner" in text or "transfer" in text.lower():
+            if comp == "tool" or entry.get("tool_name") or "function_call" in text:
                 kind = f"{comp} {entry.get('type', '')} {entry.get('tool_name', '')}".strip()
                 lines.append(f"• <b>{e(kind)}</b>: <code>{e(text[:300])}</code>")
                 shown += 1
