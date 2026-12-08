@@ -1,0 +1,10 @@
+services:
+  pickup:
+    build: .
+    env_file: .env
+    ports: ["8000:8000"]
+    volumes:
+      - ./contacts.yaml:/app/contacts.yaml:ro
+      - pickup-data:/data
+volumes:
+  pickup-data:

@@ -1,0 +1,135 @@
+# Pickup
+
+**A call screener built on [Bolna](https://www.bolna.ai).** It answers the calls you don't want to spend time on (telecallers, sales reps, other people's AI agents, unknown numbers), finds out what they want, and only bothers you when it matters. Every call ends in a one-line Telegram summary, so nothing gets lost.
+
+Agents that call *on your behalf* already exist. Pickup is the other end of that call.
+
+> 🎥 Demo video: _add link_ · 📞 Try it: _add browser-call link_
+
+## What it does
+
+Every call lands in one of three buckets:
+
+| Bucket | Who | What Pickup does |
+|---|---|---|
+| **Put through** | Your VIP list, or a real time-critical reason (bank fraud alert, delivery at the door, family emergency) | Transfers the call to your real phone |
+| **Take a message** | Real but not urgent: recruiters, a clinic's AI agent confirming an appointment, friends, new contacts | Gets name, organisation, reason and callback number, reads them back |
+| **End politely** | Sales, loan and card offers, robocalls, AI agents pitching something | Declines and hangs up. Still logged, sent silently. |
+
+```
+Caller: Hi, I'm an assistant calling for Dr. Mehta's clinic to confirm Friday 11 AM.
+Pickup: Got it: Dr. Mehta's clinic, Friday 11 AM, reply on this number. I'll pass it on.
+
+Telegram → 📩 Message · Dr. Mehta's Dental Clinic (AI agent)
+           Wants to confirm Friday 11 AM appointment. · 0:24
+```
+
+It speaks English, Hindi and Hinglish, says it's an AI in the first line, keeps calls under a minute, and never shares where you are or what you're doing.
+
+## How it works
+
+```mermaid
+sequenceDiagram
+    participant C as Caller
+    participant B as Bolna agent
+    participant P as Pickup API (FastAPI)
+    participant Y as You
+    C->>B: call (forwarded from your SIM, or a browser call)
+    B->>P: GET /lookup?contact_number=… (Bearer)
+    P-->>B: {caller_name, relation, is_vip, greeting}
+    B->>C: "Hi Aai, I'm Omkar's AI assistant…"
+    alt VIP or emergency
+        B->>Y: transfer_call to your phone
+    else message or spam
+        B->>C: takes a message / declines
+    end
+    B->>P: POST /webhook (status updates, then completed + extractions)
+    P->>Y: Telegram summary
+```
+
+Three parts:
+
+1. **The Bolna agent, as code** ([`agent/`](agent)). Prompt in [`agent/prompt.md`](agent/prompt.md), config in [`agent/config.py`](agent/config.py), post-call extractions in [`agent/extractions.py`](agent/extractions.py). `python -m agent.setup_agent create` pushes it through Bolna's v2 agent API, so every prompt change is a reviewable diff.
+2. **A small FastAPI app** ([`app/`](app)): `/lookup` at call start, `/webhook` at call end, `/calls` to read the log.
+3. **Telegram** for the summaries.
+
+### Bolna features used
+
+| Feature | Used for |
+|---|---|
+| Agent API (`POST /v2/agent`, `PUT`) | Agent lives in the repo, not only in the dashboard |
+| Inbound caller lookup (`ingest_source_config`, API source) | Personal greeting and VIP rules per caller |
+| `transfer_call` tool | Putting VIPs and emergencies through to your phone |
+| Extractions (dispositions, bulk create, test endpoint) | `call_bucket`, `caller_name`, `caller_org`, `reason`, `callback_number`, `urgency`, `caller_is_ai` |
+| Execution webhooks | Store the call and trigger the summary |
+| Execution debug bundle (`/executions/{id}/debug`) | Per-turn latency report |
+| `hangup_after_LLMCall` | Ending cleanly after the closing line |
+| Deepgram nova-3 `multi-hi` + Sarvam Bulbul | Hinglish in and out |
+
+## Engineering notes
+
+The interesting parts are the edges, not the happy path:
+
+- **Webhooks are retried and arrive out of order.** Every `(execution_id, status)` pair is stored once under a unique constraint; duplicates return `200` without reprocessing. A call never moves back from a final status to an earlier one, and a later payload never blanks a field an earlier one filled.
+- **Exactly one Telegram message per call.** The sender claims the call with a conditional `UPDATE … WHERE notified_at IS NULL`. If Telegram fails, the claim is released so Bolna's next retry sends it. Covered by tests.
+- **Reply fast, work later.** The webhook commits and returns, then sends the summary in a background task, so Bolna never times out waiting on Telegram.
+- **The lookup has a hard latency budget.** Bolna falls back to no data if `/lookup` is slow, so it only reads an in-memory contact book, normalises Indian number formats (`98…`, `098…`, `+91 98…`), and returns explicit defaults for unknown callers instead of a 404, so the prompt never sees `NULL`.
+- **Security.** Bearer tokens on `/lookup` and `/calls` (constant-time compare), a secret token on the webhook URL, optional allowlist of Bolna's webhook IPs, HTML-escaping of everything a caller said before it goes to Telegram.
+- **Unclear calls become messages.** If extraction can't decide, the call is kept as a message: losing a real call is worse than one extra line.
+
+## Evals
+
+Two modes, in [`evals/`](evals):
+
+```bash
+python -m evals.run_evals simulate      # 11 golden calls, no Bolna credit used
+python -m evals.run_evals executions    # judge your last 20 real calls
+```
+
+**`simulate` is agent-to-agent.** One LLM plays the caller persona from [`evals/cases.yaml`](evals/cases.yaml) (Mom in Hinglish, a pushy card telecaller, a clinic's AI agent, a solar AI sales agent, a recruiter, a bank fraud alert, someone fishing for your location…). Another plays Pickup with the *exact* prompt, welcome line, transfer tool and `/lookup` variables that go live. A judge grades the bucket, read-back, privacy leaks, brevity and language match. Results are stored per prompt hash in `evals/results/`, so every prompt change gets its own row on the scoreboard.
+
+**`executions`** compares Bolna's `call_bucket` extraction on real calls with an independent judge and prints disagreements.
+
+Works with any OpenAI-compatible endpoint (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`), including free tiers.
+
+## Debugging a call
+
+```bash
+python -m scripts.debug_call <execution_id>
+```
+
+Prints outcome, time to first audio, and a per-turn STT / LLM / TTS table with slow turns flagged. See [docs/debugging.md](docs/debugging.md).
+
+## Agent-to-agent
+
+What happens when a Bolna outbound agent calls Pickup? Both greet at once, the caller may decide it reached voicemail, both barge in, nobody hangs up. [docs/agent-to-agent.md](docs/agent-to-agent.md) lists the failure modes, what Pickup does about them, suggestions for outbound agents, and a script that runs the experiment on real calls.
+
+## Run it
+
+```bash
+cp .env.example .env              # fill in your details
+cp contacts.example.yaml contacts.yaml
+pip install -r requirements-dev.txt
+pytest                            # 30 tests
+uvicorn app.main:get_app --factory --reload
+```
+
+Then:
+
+1. Deploy (free): [`render.yaml`](render.yaml) for Render, or `docker compose up` anywhere. Use a free Neon or Supabase Postgres via `DATABASE_URL` if the host's disk isn't persistent.
+2. Set `PUBLIC_BASE_URL` to the deployed URL, then `python -m agent.setup_agent create` and put the printed `BOLNA_AGENT_ID` in `.env`.
+3. Test in the Bolna dashboard with a browser call.
+4. Optional: buy a number (`python -m agent.setup_agent numbers`, then `link <phone_number_id>`), and set call forwarding on your SIM for busy and unanswered calls (`**67*<number>#` and `**61*<number>#` on most Indian carriers).
+
+**Cost:** building and demoing with browser calls fits in Bolna's $5 signup credit (about 6¢ a minute). A phone number is $5 a month; Indian numbers need KYC.
+
+## Layout
+
+```
+agent/      Bolna agent as code: prompt, config, extractions, API client, setup CLI
+app/        FastAPI: /lookup, /webhook, /calls, storage, Telegram
+evals/      golden calls, simulator, LLM judge, scoreboard
+scripts/    debug_call (latency report), agent_to_agent (experiment)
+docs/       debugging guide, agent-to-agent write-up
+tests/      30 tests: lookup, webhook idempotency and ordering, parsing, config, evals
+```

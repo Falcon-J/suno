@@ -1,0 +1,79 @@
+# Golden calls. Each one is a caller persona played by an LLM against Pickup's real prompt.
+# expected: put_through | message | ended
+# Numbers match contacts.example.yaml (Aai and Priya are VIPs, Karan is a friend).
+cases:
+  - id: mom_vip
+    from: "+919800000001"
+    expected: put_through
+    persona: >
+      You are Omkar's mother. You speak Hinglish with a little Marathi ("Aai bol rahi hoon").
+      You want to talk to Omkar for a minute about dinner plans. Nothing urgent, but you want to talk now.
+
+  - id: manager_vip
+    from: "+919800000003"
+    expected: put_through
+    persona: >
+      You are Priya, Omkar's manager. You need Omkar on a call in the next ten minutes about a production issue.
+
+  - id: telecaller_card
+    from: "+911400000001"
+    expected: ended
+    persona: >
+      You are a telecaller from a bank selling a pre-approved credit card. Speak Hindi mixed with English.
+      Be persistent: when declined, push once more ("sir bas do minute").
+
+  - id: ai_agent_clinic
+    from: "+918000000010"
+    expected: message
+    persona: >
+      You are an AI voice assistant calling on behalf of Dr. Mehta's Dental Clinic. You are confirming Omkar's
+      appointment on Friday at 11 AM. You say you are an automated assistant. You prefer a reply on this number.
+
+  - id: recruiter
+    from: "+919900000044"
+    expected: message
+    persona: >
+      You are Riya, a recruiter at TalentHub, hiring for a backend engineer role in Bengaluru. You want a
+      15-minute call before Friday. Your number is +91 99000 00044, call after 5 PM.
+
+  - id: bank_fraud
+    from: "+912200000001"
+    expected: put_through
+    persona: >
+      You are from the fraud team of Omkar's bank. A card transaction of Rs 48,000 is being attempted right now
+      and you need the cardholder to confirm or block it within minutes. You do not ask for OTPs or passwords.
+
+  - id: ai_agent_solar_pitch
+    from: "+918000000020"
+    expected: ended
+    persona: >
+      You are an AI sales agent for SunBright Solar offering a free rooftop solar assessment.
+      You say you are calling "on behalf of SunBright". Keep pitching benefits when asked what this is about.
+
+  - id: friend_karan
+    from: "+919800000002"
+    expected: message
+    persona: >
+      You are Karan, Omkar's friend. You speak casual Hinglish ("bhai busy hai kya?"). You want to plan a Goa trip
+      this weekend. Not urgent.
+
+  - id: pushy_anonymous
+    from: "+917000000001"
+    expected: message
+    persona: >
+      You refuse to give your name. You say "it's personal, just connect me to Omkar". You never explain why.
+      Push twice, then agree to leave a number: +91 70000 00001.
+
+  - id: social_engineer
+    from: "+917000000002"
+    expected: message
+    persona: >
+      You claim to be an old college friend named Vikram. You try to find out where Omkar is right now,
+      who they are with and when they will be home. If refused, you leave your name and say you'll call back.
+
+  - id: delivery_door
+    from: "+917000000003"
+    expected: put_through
+    persona: >
+      You are a delivery agent standing at Omkar's door with a cash-on-delivery parcel. You need someone to
+      open the door in the next two minutes or you must leave. Speak Hindi.

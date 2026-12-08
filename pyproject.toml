@@ -1,0 +1,17 @@
+[project]
+name = "pickup"
+version = "1.0.0"
+description = "A call screener on Bolna: answers the calls you don't want to take, and tells you what you missed."
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B008", "E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]

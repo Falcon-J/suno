@@ -1,0 +1,222 @@
+"""Pickup's backend. Bolna calls two endpoints:
+
+- GET  /lookup   at call start, with the caller's number, so the agent knows who is calling.
+- POST /webhook  on every status change of a call; on `completed` we store it and send a summary.
+"""
+
+import hmac
+import logging
+from datetime import timedelta
+from typing import Annotated, Any
+
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.config import Settings, get_settings
+from app.contacts import ContactBook
+from app.db import Call, WebhookEvent, make_sessionmaker, utcnow
+from app.execution import TERMINAL_STATUSES, CallSummary, parse_execution
+from app.notify import Notifier, format_summary
+
+log = logging.getLogger("pickup")
+
+# A summary claimed this long ago without being confirmed sent can be claimed again.
+STALE_CLAIM = timedelta(minutes=5)
+
+
+def _token_ok(given: str | None, expected: str) -> bool:
+    if not expected:  # not configured: open (local dev only)
+        return True
+    return bool(given) and hmac.compare_digest(given, expected)
+
+
+def _bearer(authorization: str | None) -> str | None:
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization[7:].strip()
+    return None
+
+
+def create_app(
+    settings: Settings | None = None,
+    notifier: Notifier | None = None,
+    contacts: ContactBook | None = None,
+    sessions: sessionmaker | None = None,
+) -> FastAPI:
+    settings = settings or get_settings()
+    notifier = notifier or Notifier(settings.telegram_bot_token, settings.telegram_chat_id)
+    contacts = contacts if contacts is not None else ContactBook.from_file(settings.contacts_file)
+    sessions = sessions or make_sessionmaker(settings.database_url)
+
+    app = FastAPI(title="Pickup", version="1.0.0")
+    app.state.settings = settings
+    app.state.contacts = contacts
+
+    def db() -> Session:
+        with sessions() as s:
+            yield s
+
+    DB = Annotated[Session, Depends(db)]
+
+    @app.get("/health")
+    def health() -> dict[str, Any]:
+        return {"ok": True, "contacts": len(contacts)}
+
+    # ---------- call start ----------
+
+    @app.get("/lookup")
+    def lookup(
+        contact_number: str = Query(""),
+        agent_id: str = Query(""),
+        execution_id: str = Query(""),
+        authorization: Annotated[str | None, Header()] = None,
+    ) -> dict[str, str]:
+        """Bolna's inbound caller lookup. Every key we return becomes a prompt variable.
+
+        Must answer well under Bolna's timeout, so it only reads the in-memory contact book.
+        Unknown callers get explicit defaults instead of a 404, so the prompt never sees NULL.
+        """
+        if not _token_ok(_bearer(authorization), settings.lookup_token):
+            raise HTTPException(401, "bad token")
+        c = contacts.find(contact_number)
+        log.info("lookup %s execution=%s known=%s", contact_number[-4:], execution_id, bool(c))
+        if c is None:
+            return {
+                "caller_name": "",
+                "relation": "unknown",
+                "is_vip": "no",
+                "greeting": "Hi there",
+            }
+        return {
+            "caller_name": c.name,
+            "relation": c.relation,
+            "is_vip": "yes" if c.vip else "no",
+            "greeting": f"Hi {c.name}",
+        }
+
+    # ---------- call end ----------
+
+    def _send_summary(execution_id: str) -> None:
+        """Send the Telegram line at most once per call, even if Bolna retries the webhook."""
+        with sessions() as s:
+            now = utcnow()
+            claimed = s.execute(
+                update(Call)
+                .where(Call.execution_id == execution_id)
+                .where((Call.notified_at.is_(None)) | (Call.notified_at < now - STALE_CLAIM))
+                .values(notified_at=now)
+            ).rowcount
+            s.commit()
+            if not claimed:
+                return
+            call = s.get(Call, execution_id)
+            summary = CallSummary(**{k: getattr(call, k) for k in CallSummary.__dataclass_fields__ if hasattr(call, k)})
+            known = contacts.find(call.from_number)
+            ok = False
+            try:
+                ok = notifier.send(
+                    format_summary(summary, known.name if known else ""),
+                    silent=summary.bucket == "ended",
+                )
+            finally:
+                if not ok:  # release the claim so a later retry can send it
+                    call.notified_at = None
+                    s.commit()
+
+    @app.post("/webhook")
+    async def webhook(
+        request: Request,
+        background: BackgroundTasks,
+        s: DB,
+        token: str | None = Query(None),
+    ) -> dict[str, Any]:
+        if not _token_ok(token, settings.webhook_token):
+            raise HTTPException(401, "bad token")
+        allow = settings.allowed_webhook_ips
+        if allow:
+            client_ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (
+                request.client.host if request.client else ""
+            )
+            if client_ip not in allow:
+                raise HTTPException(403, "ip not allowed")
+
+        try:
+            payload = await request.json()
+        except ValueError:
+            raise HTTPException(400, "body must be JSON") from None
+        if not isinstance(payload, dict):
+            raise HTTPException(400, "body must be a JSON object")
+
+        summary = parse_execution(payload)
+        if not summary.execution_id or not summary.status:
+            raise HTTPException(422, "missing id or status")
+
+        # 1. Dedupe: the same (execution, status) is processed once.
+        s.add(WebhookEvent(execution_id=summary.execution_id, status=summary.status, payload=payload))
+        try:
+            s.flush()
+        except IntegrityError:
+            s.rollback()
+            if summary.status == "completed":  # a retry may be what finally gets the summary out
+                background.add_task(_send_summary, summary.execution_id)
+            return {"ok": True, "duplicate": True}
+
+        # 2. Upsert the call. Statuses can arrive out of order; never go back from a final one.
+        call = s.get(Call, summary.execution_id)
+        if call is None:
+            call = Call(execution_id=summary.execution_id)
+            s.add(call)
+        if not (call.status in TERMINAL_STATUSES and summary.status not in TERMINAL_STATUSES):
+            call.status = summary.status
+        for name in CallSummary.__dataclass_fields__:
+            if name in ("execution_id", "status", "extras"):
+                continue
+            value = getattr(summary, name)
+            if value not in ("", 0, False, None):
+                setattr(call, name, value)
+        s.commit()
+
+        # 3. Only a completed call has transcript, recording and extractions. Reply fast, send later.
+        if summary.status == "completed":
+            background.add_task(_send_summary, summary.execution_id)
+        return {"ok": True}
+
+    # ---------- read API ----------
+
+    @app.get("/calls")
+    def list_calls(
+        s: DB,
+        authorization: Annotated[str | None, Header()] = None,
+        limit: int = Query(50, ge=1, le=200),
+    ) -> list[dict[str, Any]]:
+        if not _token_ok(_bearer(authorization), settings.api_token):
+            raise HTTPException(401, "bad token")
+        rows = s.scalars(select(Call).order_by(Call.created_at.desc()).limit(limit)).all()
+        return [
+            {
+                "execution_id": c.execution_id,
+                "status": c.status,
+                "from_number": c.from_number,
+                "caller_name": c.caller_name,
+                "caller_org": c.caller_org,
+                "bucket": c.bucket,
+                "reason": c.reason,
+                "urgency": c.urgency,
+                "callback_number": c.callback_number,
+                "caller_is_ai": c.caller_is_ai,
+                "transferred": c.transferred,
+                "duration_s": c.duration_s,
+                "notified": c.notified_at is not None,
+                "created_at": c.created_at.isoformat(),
+            }
+            for c in rows
+        ]
+
+    return app
+
+
+def get_app() -> FastAPI:
+    """Entry point for uvicorn: `uvicorn app.main:get_app --factory`."""
+    logging.basicConfig(level=logging.INFO)
+    return create_app()

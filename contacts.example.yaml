@@ -1,0 +1,14 @@
+# Who Pickup knows. Numbers in E.164. vip: true means "put me through".
+contacts:
+  - name: Aai
+    number: "+919800000001"
+    relation: mother
+    vip: true
+  - name: Karan
+    number: "+919800000002"
+    relation: friend
+    vip: false
+  - name: Priya
+    number: "+919800000003"
+    relation: manager
+    vip: true
