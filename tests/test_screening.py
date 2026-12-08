@@ -158,3 +158,7 @@ def test_ask_owner_params_only_use_variables_bolna_provides():
 
     _, params = ask_owner_tool("https://x", "t")
     assert set(params["param"]) == {"who", "about", "call_sid", "caller_number"}
+
+
+def test_fallback_key_is_fresh_for_a_later_call():
+    assert screen_key("", "", "+91", "R", now=0) != screen_key("", "", "+91", "R", now=601)

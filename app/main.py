@@ -20,8 +20,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.caller_vars import caller_vars
 from app.config import Settings, get_settings
-from app.contacts import Contact, ContactBook, normalize_number
-from app.db import Call, SavedContact, WebhookEvent, make_sessionmaker, utcnow
+from app.contacts import ContactBook
+from app.db import Call, WebhookEvent, make_sessionmaker, utcnow
 from app.execution import TERMINAL_STATUSES, CallSummary, parse_execution
 from app.notify import Notifier, format_summary, summary_buttons
 from app.screening import Screener, screen_key
@@ -87,13 +87,7 @@ def create_app(
 
     DB = Annotated[Session, Depends(db)]
 
-    def find_contact(number: str) -> Contact | None:
-        """Contacts saved from Telegram win over the contacts file."""
-        with sessions() as s:
-            row = s.get(SavedContact, normalize_number(number))
-            if row:
-                return Contact(name=row.name, number=row.number, relation=row.relation, vip=row.vip)
-        return contacts.find(number)
+    find_contact = commands.find_contact  # one lookup for calls and Telegram: saved contacts win over the file
 
     @app.get("/health")
     def health() -> dict[str, Any]:
@@ -122,7 +116,8 @@ def create_app(
     def _check_source(request: Request) -> None:
         allow = settings.allowed_webhook_ips
         if allow:
-            client_ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (
+            # Render's proxy appends the real client IP; the leftmost entry is whatever the client sent.
+            client_ip = (request.headers.get("x-forwarded-for") or "").split(",")[-1].strip() or (
                 request.client.host if request.client else ""
             )
             if client_ip not in allow:

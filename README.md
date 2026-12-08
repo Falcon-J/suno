@@ -6,9 +6,15 @@
 
 Agents that call *on your behalf* already exist. Suno is the other end of that call.
 
-> **Pitch:** [Suno as a one-click Bolna template, plus product feedback from building it](docs/pitch.md)
->
 > 🎥 Demo video: _add link_
+
+## Walkthrough in 5 minutes
+
+1. **The problem** ([What it does](#what-it-does)). Businesses now call people with AI agents. Nobody built the agent on the receiving end.
+2. **The demo** ([60-second demo](#60-second-demo)). Suno answers, asks you live on Telegram, and acts on your tap.
+3. **The platform** ([How it works](#how-it-works)). Every piece is a Bolna feature: caller lookup, custom functions, transfer, extractions, webhooks, Hinglish voice.
+4. **The feature gap** ([Why Bolna should ship this](#why-bolna-should-ship-this)). This could be a one-click template for individuals, a segment Bolna doesn't serve yet.
+5. **The engineering** ([Engineering notes](#engineering-notes)). Covers human-in-the-loop inside a 10-second tool budget, idempotent webhooks, and debugging from raw execution logs.
 
 ## What it does
 
@@ -94,6 +100,16 @@ Three parts:
 | `hangup_after_LLMCall` | Ending cleanly after the closing line |
 | Deepgram nova-3 `multi-hi` + Sarvam Bulbul | Hinglish in and out |
 
+## Why Bolna should ship this
+
+Bolna already has every building block, and Suno uses nothing private. As a template, it would be one click: enter your phone number, connect Telegram or WhatsApp, link a number, and dial the two forwarding codes Bolna shows you. Bolna would host the small backend in this repo.
+
+Building it on real calls also surfaced four platform gaps. The details are in [docs/pitch.md](docs/pitch.md):
+1. `%(execution_id)s` fails custom functions with `KeyError` (found with `/trace`).
+2. Lookup variables reach tool params only if the prompt mentions them, and nothing warns you.
+3. There's no way to push an event into a live call, so a human's tap waits for the next tool call.
+4. There's no "hold for an async answer" tool mode, so I built a 7-second long-poll with re-asks.
+
 ## Control it from Telegram
 
 No laptop needed after deploy. On startup the app registers its own Telegram webhook, command menu and bot description, and it only answers your chat ID. Every call summary has buttons: **▶️ Recording**, **⭐ Make VIP** and **🚫 Block**.
@@ -112,11 +128,12 @@ No laptop needed after deploy. On startup the app registers its own Telegram web
 | `/calls` | Last 5 calls with their execution IDs |
 | `/debug <execution_id>` | Per-turn latency report for one call |
 | `/trace [execution_id]` | Whether the live agent has its tools, and every tool call Bolna logged on the call (last call by default) |
-| `/testcall [number]` | Suno rings you so you can play a caller |
+| `/testcall [number]` | Suno rings you (or a friend) so you can play a caller. To see the transfer, test with a friend's number: on your own number you're already on the call. |
+| `/number` | Links your Bolna number to Suno and shows the forwarding codes |
 
 ## 60-second demo
 
-1. In Telegram, send `/screen on`, then `/testcall`.
+1. In Telegram, send `/screen on`, then `/testcall` (or `/testcall +91<friend>` to show the transfer).
 2. Pick up and play a caller: "Hi, I'm Rahul from HDFC, calling about your credit card."
 3. Suno says "One moment, let me check if they're free." A 🔔 card with a countdown appears in Telegram.
 4. Tap **📩 Message**. Suno takes the message, and the card offers **🙋 Take it myself instead**.

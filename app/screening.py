@@ -108,12 +108,14 @@ def render_card(row: Screen, seconds_left: int | None = None) -> str:
     return "\n".join(lines)
 
 
-def screen_key(call_sid: str, execution_id: str, number: str, who: str) -> str:
-    """Bolna should fill call_sid; fall back so a missing id never skips the owner."""
+def screen_key(call_sid: str, execution_id: str, number: str, who: str, now: float | None = None) -> str:
+    """Bolna fills call_sid; fall back so a missing id never skips the owner. The fallback
+    includes a 10-minute bucket so a later call from the same person gets a fresh question."""
     for value in (call_sid, execution_id):
         if value:
             return value[:128]
-    return f"nokey:{number}:{who}".lower()[:128]
+    bucket = int((time.time() if now is None else now) // 600)
+    return f"nokey:{number}:{who}:{bucket}".lower()[:128]
 
 
 def _tick(seconds_left: int, step: int) -> int:

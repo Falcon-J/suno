@@ -43,24 +43,26 @@ COMMANDS = [
 
 DESCRIPTION = (
     "Suno is your AI call screener, built on Bolna. It answers the calls you decline or miss, "
-    "finds out who is calling and why, puts VIPs and emergencies through, and sends you a "
-    "one-line summary here. Telecallers and spam get screened out."
+    "finds out who is calling and why, and asks you here, live: take it, message or decline. "
+    "Every call ends in a one-line summary. Telecallers and spam get screened out."
 )
 SHORT_DESCRIPTION = "Your AI call screener. Answers the calls you can't take."
 
 HELP = (
     "<b>Suno</b> · your AI call screener\n\n"
-    "<b>Calls</b>\n/calls – last 5 calls\n/debug &lt;id&gt; – latency per turn\n/testcall – Suno rings you\n\n"
+    "<b>Calls</b>\n/testcall [+91…] – Suno rings you or a friend\n/calls – last 5 calls\n"
+    "/trace – what Suno did on the last call\n/debug &lt;id&gt; – latency per turn\n\n"
     "<b>People</b>\n/vip +91… Name – always put through\n/contact +91… Name – takes a message\n"
     "/block +91… – screen out\n/remove +91… · /contacts\n\n"
     "<b>Rules</b>\n/screen on – Suno asks you here, live, before deciding\n/screen off – Suno decides alone\n"
     "/quiet 22:00-07:00 – only emergencies get through\n/quiet off\n\n"
-    "<b>Setup</b>\n/status · /setup · /sync"
+    "<b>Setup</b>\n/status · /setup · /sync · /number"
 )
 
 WELCOME = (
     "👋 <b>Welcome to Suno</b>\n\n"
-    "I answer the calls you decline or miss, find out who's calling and why, and tell you here.\n\n"
+    "I answer the calls you decline or miss, find out who's calling and why, and ask you here, live.\n\n"
+    "🔔 <b>Live card</b>: tap Take it myself, Message or Decline\n"
     "📞 <b>Put through</b>: VIPs and real emergencies\n"
     "📩 <b>Message</b>: real calls that can wait\n"
     "🚫 <b>Screened out</b>: sales, spam, robocalls\n\n"
@@ -505,6 +507,11 @@ class TelegramCommands:
             who = f"Suno will treat them as <b>{e(contact.name)}</b> ({tag})."
         else:
             who = "Pretend to be a caller: a telecaller, a clinic bot, a recruiter."
+        if to == normalize_number(self.s.owner_phone):
+            who += (
+                "\n<i>You're the caller on this one, so 'Take it myself' can't ring you: your phone is "
+                "already on the call. Try /testcall +91… with a friend to see the transfer.</i>"
+            )
         return f"📲 Calling {e(to)} now. {who}\n<code>{e(str(ex))}</code>"
 
     def find_contact(self, number: str) -> Contact | None:
