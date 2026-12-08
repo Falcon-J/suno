@@ -5,6 +5,7 @@ Only messages from TELEGRAM_CHAT_ID are answered. Every reply is HTML-escaped.
 
 import html
 import logging
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -428,7 +429,7 @@ class TelegramCommands:
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
-            text = str(entry.get("data", ""))
+            text = re.sub(r"token=[^\s&'\")]+", "token=***", str(entry.get("data", "")))
             comp = entry.get("component", "")
             if comp == "tool" or entry.get("tool_name") or "function_call" in text:
                 kind = f"{comp} {entry.get('type', '')} {entry.get('tool_name', '')}".strip()

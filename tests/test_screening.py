@@ -150,3 +150,11 @@ def test_agent_has_ask_owner_tool_and_prompt_rules():
     prompt = p["agent_prompts"]["task_1"]["system_prompt"]
     # Bolna only substitutes a lookup variable into tool params if the prompt mentions it.
     assert "{caller_number}" in prompt and "{screening}" in prompt
+
+
+def test_ask_owner_params_only_use_variables_bolna_provides():
+    """Bolna fails the whole tool call with KeyError on an unknown %(name)s (seen live: 'execution_id')."""
+    from agent.config import ask_owner_tool
+
+    _, params = ask_owner_tool("https://x", "t")
+    assert set(params["param"]) == {"who", "about", "call_sid", "caller_number"}
