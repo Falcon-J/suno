@@ -34,10 +34,12 @@ With `/screen on` (the default), Suno doesn't guess. Once it knows who is callin
 🔔 Call for you right now
 Rahul, HDFC Bank
 About: credit card limit increase
-[📞 Put me through] [📩 Message] [🚫 Decline]
+⏳ Suno takes a message in 20s
+[📞 Take it myself]
+[📩 Message] [🚫 Decline]
 ```
 
-Tap a button and Suno does it: transfers the call, takes a message, or ends politely. No tap within 20 seconds and Suno takes a message. Blocked numbers, obvious spam and quiet hours are handled without asking.
+Tap a button and Suno does it: transfers the call, takes a message, or ends politely. The card counts down live and warns you in the last 5 seconds. No tap and Suno takes a message, but the card keeps a **🙋 Take it myself instead** button: Suno checks once more before hanging up, and puts the caller through if you tapped it. Blocked numbers, obvious spam and quiet hours are handled without asking.
 
 Under the hood it's a Bolna custom function, `ask_owner`, that hits `POST /tools/ask_owner`. Bolna tool calls must answer within about 10 seconds, so the endpoint long-polls for up to 7 seconds and then answers `waiting`. Suno says "still checking" and calls it again. The first decision wins, so a late tap after the timeout can't override a message already being taken.
 
@@ -107,6 +109,7 @@ No laptop needed after deploy. On startup the app registers its own Telegram web
 | `/quiet 22:00-07:00`, `/quiet off` | Quiet hours: only real emergencies get through, even for VIPs |
 | `/calls` | Last 5 calls with their execution IDs |
 | `/debug <execution_id>` | Per-turn latency report for one call |
+| `/trace [execution_id]` | Whether the live agent has its tools, and every tool call Bolna logged on the call (last call by default) |
 | `/testcall [number]` | Suno rings you so you can play a caller |
 
 ## Engineering notes
