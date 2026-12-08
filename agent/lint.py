@@ -4,7 +4,8 @@ Bolna fills custom-function params with Python %-formatting against the call's c
 Two ways that silently breaks a live call, both seen on real Suno calls:
 
 1. A variable Bolna doesn't provide to custom functions (e.g. `execution_id`) raises
-   KeyError and fails the whole tool call.
+   KeyError and fails the whole tool call, unless the tool also declares it as an LLM
+   parameter so the model passes it.
 2. A lookup/user_data variable only reaches tool params if the prompt mentions `{name}`;
    otherwise the placeholder is never filled.
 
@@ -20,7 +21,12 @@ PLACEHOLDER = re.compile(r"%\((\w+)\)[sif]")
 SYSTEM_VARS = {"call_sid", "from_number", "to_number", "agent_id"}
 
 # Documented but fail at runtime in custom functions (KeyError seen in execution logs).
-BROKEN_VARS = {"execution_id": "Bolna raises KeyError 'execution_id' in custom functions; use call_sid"}
+BROKEN_VARS = {
+    "execution_id": (
+        "Bolna raises KeyError 'execution_id' in custom functions unless the LLM passes it; "
+        "declare execution_id in the tool's parameters or use call_sid"
+    )
+}
 
 
 def check_tool_variables(payload: dict[str, Any]) -> list[str]:
@@ -39,10 +45,10 @@ def check_tool_variables(payload: dict[str, Any]) -> list[str]:
             llm_args = set(((tool.get("parameters") or {}).get("properties") or {}).keys())
             text = " ".join(str(v) for v in (params.get("param") or {}).values()) + " " + str(params.get("url") or "")
             for var in sorted(set(PLACEHOLDER.findall(text))):
-                if var in BROKEN_VARS:
-                    problems.append(f"{name}: %({var})s will fail the call. {BROKEN_VARS[var]}.")
-                elif var in llm_args or var in SYSTEM_VARS:
+                if var in llm_args or var in SYSTEM_VARS:
                     continue
+                elif var in BROKEN_VARS:
+                    problems.append(f"{name}: %({var})s will fail the call. {BROKEN_VARS[var]}.")
                 elif var not in prompt_vars:
                     problems.append(
                         f"{name}: %({var})s is never filled. Mention {{{var}}} in the prompt "

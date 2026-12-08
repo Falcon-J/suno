@@ -54,9 +54,11 @@ def ask_owner_tool(base_url: str, token: str) -> tuple[dict[str, Any], dict[str,
 
     Our backend answers within ~7 s with the owner's decision or "waiting" (Bolna tools must
     answer within ~10 s), so Suno keeps the caller company and asks again.
-    call_sid is a Bolna system variable (execution_id is NOT available here: Bolna raises
-    KeyError 'execution_id' and the tool call fails); caller_number is one of our /lookup
-    variables and is only substituted because the prompt mentions {caller_number}.
+    call_sid is a Bolna system variable. execution_id is not filled into custom function params
+    (Bolna raises KeyError 'execution_id'), so it is declared as an LLM parameter: the model copies
+    it from the call information Bolna puts in the prompt, and Bolna overwrites a wrong value with
+    the real one. Verified live on execution 072ba389. caller_number is one of our /lookup variables
+    and is only substituted because the prompt mentions {caller_number}.
     """
     tool = {
         "key": "custom_task",
@@ -74,6 +76,10 @@ def ask_owner_tool(base_url: str, token: str) -> tuple[dict[str, Any], dict[str,
             "properties": {
                 "who": {"type": "string", "description": "Caller's name and organisation, in English letters"},
                 "about": {"type": "string", "description": "Why they are calling, one short English sentence"},
+                "execution_id": {
+                    "type": "string",
+                    "description": "The execution_id from the call information. Copy it exactly.",
+                },
             },
         },
     }
@@ -87,6 +93,7 @@ def ask_owner_tool(base_url: str, token: str) -> tuple[dict[str, Any], dict[str,
             "about": "%(about)s",
             "call_sid": "%(call_sid)s",
             "caller_number": "%(caller_number)s",
+            "execution_id": "%(execution_id)s",
         },
     }
     return tool, params

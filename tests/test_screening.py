@@ -156,8 +156,10 @@ def test_ask_owner_params_only_use_variables_bolna_provides():
     """Bolna fails the whole tool call with KeyError on an unknown %(name)s (seen live: 'execution_id')."""
     from agent.config import ask_owner_tool
 
-    _, params = ask_owner_tool("https://x", "t")
-    assert set(params["param"]) == {"who", "about", "call_sid", "caller_number"}
+    tool, params = ask_owner_tool("https://x", "t")
+    assert set(params["param"]) == {"who", "about", "call_sid", "caller_number", "execution_id"}
+    # execution_id only resolves because the LLM passes it (Bolna doesn't fill it for custom functions).
+    assert "execution_id" in tool["parameters"]["properties"]
 
 
 def test_fallback_key_is_fresh_for_a_later_call():

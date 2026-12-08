@@ -22,9 +22,14 @@ def test_suno_payload_is_clean():
     assert check_tool_variables(payload()) == []
 
 
-def test_catches_execution_id():
+def ask_tool(p):
+    tools = p["agent_config"]["tasks"][0]["tools_config"]["api_tools"]["tools"]
+    return next(t for t in tools if t["name"] == "ask_owner")
+
+
+def test_catches_execution_id_the_llm_does_not_pass():
     p = payload()
-    ask_params(p)["execution_id"] = "%(execution_id)s"
+    del ask_tool(p)["parameters"]["properties"]["execution_id"]
     (problem,) = check_tool_variables(p)
     assert "execution_id" in problem and "KeyError" in problem
 
