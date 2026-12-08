@@ -204,3 +204,13 @@ def test_summary_buttons_make_vip(tmp_path):
     assert notifier.callbacks == ["⭐ Riya is now a VIP"]
     r = client.get("/lookup", params={"contact_number": "+919900000044"}, headers={"Authorization": "Bearer lt"})
     assert r.json()["is_vip"] == "yes"
+
+
+def test_testcall_to_saved_vip_passes_their_details(tmp_path):
+    _, _, cmds, bolna = make(tmp_path)
+    cmds.handle("/setup")
+    cmds.handle("/vip +91 98000 00007 Rahul")
+    reply = cmds.handle("/testcall +919800000007")
+    assert "Rahul" in reply and "VIP" in reply
+    vars_ = bolna.calls[0][2]
+    assert vars_["caller_name"] == "Rahul" and vars_["is_vip"] == "yes"

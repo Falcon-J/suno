@@ -16,7 +16,7 @@ from agent.config import build_agent_payload
 from agent.extractions import DISPOSITIONS
 from app.caller_vars import caller_vars, parse_window
 from app.config import Settings
-from app.contacts import ContactBook, normalize_number
+from app.contacts import Contact, ContactBook, normalize_number
 from app.db import KV, Call, SavedContact
 
 log = logging.getLogger("suno.telegram")
@@ -336,9 +336,20 @@ class TelegramCommands:
         agent = self.agent_id(bolna)
         if not agent:
             return "No agent yet. Send /setup."
-        res = bolna.make_call(agent, to, user_data=caller_vars(None, self.quiet_window()))
+        contact = self.find_contact(to)
+        res = bolna.make_call(agent, to, user_data=caller_vars(contact, self.quiet_window()))
         ex = res.get("execution_id") or res.get("id") or ""
-        return (
-            f"📲 Calling {e(to)} now. Pretend to be a caller: a telecaller, a clinic bot, a recruiter.\n"
-            f"<code>{e(str(ex))}</code>"
-        )
+        if contact:
+            tag = "VIP, can be put through" if contact.vip else e(contact.relation or "contact")
+            who = f"Suno will treat them as <b>{e(contact.name)}</b> ({tag})."
+        else:
+            who = "Pretend to be a caller: a telecaller, a clinic bot, a recruiter."
+        return f"📲 Calling {e(to)} now. {who}\n<code>{e(str(ex))}</code>"
+
+    def find_contact(self, number: str) -> Contact | None:
+        """Same lookup as /lookup: contacts saved from Telegram win over the file."""
+        with self.sessions() as s:
+            row = s.get(SavedContact, normalize_number(number))
+            if row:
+                return Contact(name=row.name, number=row.number, relation=row.relation, vip=row.vip)
+        return self.file_contacts.find(number)
