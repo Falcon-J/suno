@@ -29,6 +29,10 @@ class Bolna:
     def create_agent(self, payload: dict) -> dict:
         return self._req("POST", "/v2/agent", json=payload)  # 201, returns agent_id + state
 
+    def list_agents(self) -> list[dict]:
+        data = self._req("GET", "/v2/agent/all")
+        return data.get("data", data) if isinstance(data, dict) else data
+
     def update_agent(self, agent_id: str, payload: dict) -> dict:
         return self._req("PUT", f"/v2/agent/{agent_id}", json=payload)
 

@@ -16,7 +16,8 @@ class Settings(BaseSettings):
     bolna_base_url: str = "https://api.bolna.ai"
     telephony_provider: str = "plivo"
 
-    public_base_url: str = "http://localhost:8000"
+    public_base_url: str = ""
+    render_external_url: str = ""  # set automatically by Render
     lookup_token: str = ""
     webhook_token: str = ""
     api_token: str = ""
@@ -26,6 +27,18 @@ class Settings(BaseSettings):
 
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
+
+    @property
+    def base_url(self) -> str:
+        return (self.public_base_url or self.render_external_url or "http://localhost:8000").rstrip("/")
+
+    @property
+    def telegram_secret(self) -> str:
+        """Secret Telegram echoes back in a header, so only Telegram can post bot updates to us."""
+        import hashlib
+
+        seed = f"{self.webhook_token}:{self.telegram_bot_token}"
+        return hashlib.sha256(seed.encode()).hexdigest()[:32]
 
     @property
     def allowed_webhook_ips(self) -> set[str]:

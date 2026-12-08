@@ -72,3 +72,11 @@ class Notifier:
             log.warning("Telegram send failed: %s %s", resp.status_code, resp.text[:200])
             return False
         return True
+
+    def set_webhook(self, url: str, secret: str) -> None:
+        resp = self.client.post(
+            f"https://api.telegram.org/bot{self.bot_token}/setWebhook",
+            json={"url": url, "secret_token": secret, "allowed_updates": ["message"], "drop_pending_updates": True},
+        )
+        log.info("Telegram setWebhook -> %s %s", resp.status_code, resp.text[:200])
+        resp.raise_for_status()

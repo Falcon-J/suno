@@ -60,7 +60,30 @@ class WebhookEvent(Base):
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class SavedContact(Base):
+    """Contacts added from Telegram. They take priority over the contacts file."""
+
+    __tablename__ = "contacts"
+
+    number: Mapped[str] = mapped_column(String(32), primary_key=True)  # normalized E.164
+    name: Mapped[str] = mapped_column(String(128))
+    relation: Mapped[str] = mapped_column(String(64), default="contact")
+    vip: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class KV(Base):
+    """Small runtime settings, e.g. the Bolna agent id created from Telegram."""
+
+    __tablename__ = "kv"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, default="")
+
+
 def make_sessionmaker(database_url: str) -> sessionmaker:
+    if database_url.startswith("postgres://"):  # Heroku/Neon style URLs
+        database_url = "postgresql://" + database_url[len("postgres://") :]
     kwargs = {}
     if database_url.startswith("sqlite"):
         kwargs["connect_args"] = {"check_same_thread": False}

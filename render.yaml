@@ -12,6 +12,8 @@ services:
         value: contacts.example.yaml
       - key: OWNER_PHONE
         sync: false
+      - key: BOLNA_API_KEY
+        sync: false
       - key: LOOKUP_TOKEN
         generateValue: true
       - key: WEBHOOK_TOKEN

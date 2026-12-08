@@ -6,6 +6,7 @@
 
 import hmac
 import logging
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Annotated, Any
 
@@ -15,10 +16,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings, get_settings
-from app.contacts import ContactBook
-from app.db import Call, WebhookEvent, make_sessionmaker, utcnow
+from app.contacts import Contact, ContactBook, normalize_number
+from app.db import Call, SavedContact, WebhookEvent, make_sessionmaker, utcnow
 from app.execution import TERMINAL_STATUSES, CallSummary, parse_execution
 from app.notify import Notifier, format_summary
+from app.telegram_bot import TelegramCommands
 
 log = logging.getLogger("suno")
 
@@ -43,13 +45,26 @@ def create_app(
     notifier: Notifier | None = None,
     contacts: ContactBook | None = None,
     sessions: sessionmaker | None = None,
+    commands: TelegramCommands | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     notifier = notifier or Notifier(settings.telegram_bot_token, settings.telegram_chat_id)
     contacts = contacts if contacts is not None else ContactBook.from_file(settings.contacts_file)
     sessions = sessions or make_sessionmaker(settings.database_url)
 
-    app = FastAPI(title="Suno", version="1.0.0")
+    commands = commands or TelegramCommands(settings, sessions, contacts)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        # Point the Telegram bot at this deployment, so commands work without any manual setup.
+        if notifier.enabled and not settings.base_url.startswith("http://localhost"):
+            try:
+                notifier.set_webhook(f"{settings.base_url}/telegram", settings.telegram_secret)
+            except Exception as err:  # never block startup on Telegram
+                log.warning("could not register Telegram webhook: %s", err)
+        yield
+
+    app = FastAPI(title="Suno", version="1.1.0", lifespan=lifespan)
     app.state.settings = settings
     app.state.contacts = contacts
 
@@ -58,6 +73,14 @@ def create_app(
             yield s
 
     DB = Annotated[Session, Depends(db)]
+
+    def find_contact(number: str) -> Contact | None:
+        """Contacts saved from Telegram win over the contacts file."""
+        with sessions() as s:
+            row = s.get(SavedContact, normalize_number(number))
+            if row:
+                return Contact(name=row.name, number=row.number, relation=row.relation, vip=row.vip)
+        return contacts.find(number)
 
     @app.get("/health")
     def health() -> dict[str, Any]:
@@ -79,7 +102,7 @@ def create_app(
         """
         if not _token_ok(_bearer(authorization), settings.lookup_token):
             raise HTTPException(401, "bad token")
-        c = contacts.find(contact_number)
+        c = find_contact(contact_number)
         log.info("lookup %s execution=%s known=%s", contact_number[-4:], execution_id, bool(c))
         if c is None:
             return {
@@ -112,7 +135,7 @@ def create_app(
                 return
             call = s.get(Call, execution_id)
             summary = CallSummary(**{k: getattr(call, k) for k in CallSummary.__dataclass_fields__ if hasattr(call, k)})
-            known = contacts.find(call.from_number)
+            known = find_contact(call.from_number)
             ok = False
             try:
                 ok = notifier.send(
@@ -180,6 +203,29 @@ def create_app(
         # 3. Only a completed call has transcript, recording and extractions. Reply fast, send later.
         if summary.status == "completed":
             background.add_task(_send_summary, summary.execution_id)
+        return {"ok": True}
+
+    # ---------- Telegram control ----------
+
+    def _run_command(text: str) -> None:
+        reply = commands.handle(text)
+        notifier.send(reply[:4000])
+
+    @app.post("/telegram")
+    async def telegram(
+        request: Request,
+        background: BackgroundTasks,
+        secret: Annotated[str | None, Header(alias="X-Telegram-Bot-Api-Secret-Token")] = None,
+    ) -> dict[str, bool]:
+        if not settings.telegram_bot_token or not _token_ok(secret, settings.telegram_secret):
+            raise HTTPException(401, "bad secret")
+        update_ = await request.json()
+        msg = update_.get("message") or update_.get("edited_message") or {}
+        chat_id = str((msg.get("chat") or {}).get("id", ""))
+        if chat_id != str(settings.telegram_chat_id):  # only the owner can control Suno
+            log.info("ignoring Telegram message from chat %s", chat_id)
+            return {"ok": True}
+        background.add_task(_run_command, msg.get("text") or "")
         return {"ok": True}
 
     # ---------- read API ----------

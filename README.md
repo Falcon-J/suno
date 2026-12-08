@@ -68,6 +68,22 @@ Three parts:
 | `hangup_after_LLMCall` | Ending cleanly after the closing line |
 | Deepgram nova-3 `multi-hi` + Sarvam Bulbul | Hinglish in and out |
 
+## Control it from Telegram
+
+No laptop needed after deploy. The app registers its own Telegram webhook on startup and only answers your chat ID.
+
+| Command | Does |
+|---|---|
+| `/status` | Checks settings, agent and database |
+| `/setup` | Creates your Suno agent on Bolna with its 7 extractions |
+| `/sync` | Pushes the latest prompt and settings to Bolna |
+| `/vip +91 98… Name` | Saves a VIP: Suno puts them through |
+| `/contact +91 98… Name` | Saves a known contact: Suno takes a message |
+| `/remove +91 98…`, `/contacts` | Manage contacts |
+| `/calls` | Last 5 calls with their execution IDs |
+| `/debug <execution_id>` | Per-turn latency report for one call |
+| `/testcall [number]` | Suno rings you so you can play a caller |
+
 ## Engineering notes
 
 The interesting parts are the edges, not the happy path:
@@ -112,14 +128,14 @@ What happens when a Bolna outbound agent calls Suno? Both greet at once, the cal
 cp .env.example .env              # fill in your details
 cp contacts.example.yaml contacts.yaml
 pip install -r requirements-dev.txt
-pytest                            # 30 tests
+pytest                            # 37 tests
 uvicorn app.main:get_app --factory --reload
 ```
 
 Then:
 
 1. Deploy (free): [`render.yaml`](render.yaml) for Render, or `docker compose up` anywhere. Use a free Neon or Supabase Postgres via `DATABASE_URL` if the host's disk isn't persistent.
-2. Set `PUBLIC_BASE_URL` to the deployed URL, then `python -m agent.setup_agent create` and put the printed `BOLNA_AGENT_ID` in `.env`.
+2. In Render → Environment add `BOLNA_API_KEY`, `OWNER_PHONE`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (and a Postgres `DATABASE_URL` so contacts survive restarts). Then send `/setup` to your bot. (Or locally: `python -m agent.setup_agent create`.)
 3. Test in the Bolna dashboard with a browser call.
 4. Optional: buy a number (`python -m agent.setup_agent numbers`, then `link <phone_number_id>`), and set call forwarding on your SIM for busy and unanswered calls (`**67*<number>#` and `**61*<number>#` on most Indian carriers).
 
@@ -129,9 +145,9 @@ Then:
 
 ```
 agent/      Bolna agent as code: prompt, config, extractions, API client, setup CLI
-app/        FastAPI: /lookup, /webhook, /calls, storage, Telegram
+app/        FastAPI: /lookup, /webhook, /calls, /telegram, storage, Telegram bot
 evals/      golden calls, simulator, LLM judge, scoreboard
 scripts/    debug_call (latency report), agent_to_agent (experiment)
 docs/       debugging guide, agent-to-agent write-up
-tests/      30 tests: lookup, webhook idempotency and ordering, parsing, config, evals
+tests/      37 tests: lookup, webhook idempotency and ordering, parsing, config, evals, Telegram control
 ```

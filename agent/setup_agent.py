@@ -24,7 +24,7 @@ def payload() -> dict:
     return build_agent_payload(
         owner_name=s.owner_name,
         owner_phone=s.owner_phone,
-        public_base_url=s.public_base_url,
+        public_base_url=s.base_url,
         lookup_token=s.lookup_token,
         webhook_token=s.webhook_token,
         telephony_provider=s.telephony_provider,
