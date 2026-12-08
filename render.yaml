@@ -1,7 +1,7 @@
 # One-click free deploy on Render. Set the secret env vars in the dashboard.
 services:
   - type: web
-    name: pickup
+    name: suno
     runtime: docker
     plan: free
     healthCheckPath: /health

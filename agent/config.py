@@ -1,4 +1,4 @@
-"""Pickup's Bolna agent, as code.
+"""Suno's Bolna agent, as code.
 
 `build_agent_payload()` returns the body for `POST /v2/agent` (create) or `PUT /v2/agent/{id}`
 (full update). Keeping it in the repo means every prompt or setting change is a reviewable diff,
@@ -64,7 +64,7 @@ def build_agent_payload(
 
     return {
         "agent_config": {
-            "agent_name": f"Pickup for {owner_name}",
+            "agent_name": f"Suno for {owner_name}",
             "agent_welcome_message": welcome,
             "webhook_url": f"{base}/webhook?token={webhook_token}",
             "agent_type": "other",

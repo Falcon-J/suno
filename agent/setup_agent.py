@@ -1,10 +1,10 @@
-"""Create or update the Pickup agent on Bolna from the config in this repo.
+"""Create or update the Suno agent on Bolna from the config in this repo.
 
 python -m agent.setup_agent show                 # print the payload, no API calls
 python -m agent.setup_agent create               # POST /v2/agent + attach extractions
 python -m agent.setup_agent update               # PUT /v2/agent/{BOLNA_AGENT_ID}
 python -m agent.setup_agent numbers              # list your Bolna phone numbers
-python -m agent.setup_agent link <phone_number_id>   # answer that number with Pickup
+python -m agent.setup_agent link <phone_number_id>   # answer that number with Suno
 """
 
 import json

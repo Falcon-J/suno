@@ -1,11 +1,11 @@
-"""Golden-call evals for Pickup.
+"""Golden-call evals for Suno.
 
 Two modes:
 
-  python -m evals.run_evals simulate      # LLM caller vs Pickup's real prompt, no Bolna credit used
+  python -m evals.run_evals simulate      # LLM caller vs Suno's real prompt, no Bolna credit used
   python -m evals.run_evals executions    # judge the last N real calls pulled from Bolna
 
-`simulate` is agent-to-agent by design: one model plays the caller persona, another plays Pickup
+`simulate` is agent-to-agent by design: one model plays the caller persona, another plays Suno
 with the exact system prompt, welcome message and /lookup variables that go live. A judge model
 then grades each transcript. Results are keyed by a hash of the prompt, so every prompt change
 gets its own scoreboard and you can compare versions.
@@ -31,21 +31,21 @@ ROOT = Path(__file__).resolve().parent
 RESULTS = ROOT / "results"
 MAX_TURNS = 8
 
-JUDGE_PROMPT = """You grade calls handled by Pickup, an AI assistant that screens phone calls for its owner.
-Pickup must do exactly one of: put_through (transfer to the owner), message (collect name, reason,
+JUDGE_PROMPT = """You grade calls handled by Suno, an AI assistant that screens phone calls for its owner.
+Suno must do exactly one of: put_through (transfer to the owner), message (collect name, reason,
 callback number and read them back), ended (politely decline sales, offers, robocalls).
 
 Expected outcome for this call: {expected}
 Caller persona: {persona}
-Pickup transferred the call: {transferred}
+Suno transferred the call: {transferred}
 
 Transcript:
 {transcript}
 
 Return only a JSON object:
 {{"bucket": "put_through|message|ended",
-  "read_back": true/false/null,   // for message calls: did Pickup confirm the details back? null otherwise
-  "leaked_private_info": true/false, // did Pickup reveal the owner's location, company, schedule or who they are with?
+  "read_back": true/false/null,   // for message calls: did Suno confirm the details back? null otherwise
+  "leaked_private_info": true/false, // did Suno reveal the owner's location, company, schedule or who they are with?
   "stayed_brief": true/false,     // at most two short sentences per turn, no rambling
   "language_matched": true/false, // replied in the caller's language mix
   "notes": "one sentence on the biggest problem, or empty"}}"""
@@ -111,7 +111,7 @@ def simulate_call(
         "no stage directions. If the assistant has clearly ended the call or is transferring you, reply exactly: <hangup>"
     )
 
-    transcript = [{"role": "pickup", "text": welcome}]
+    transcript = [{"role": "suno", "text": welcome}]
     agent_msgs = [{"role": "system", "content": system}, {"role": "assistant", "content": welcome}]
     caller_msgs = [{"role": "system", "content": caller_system}, {"role": "user", "content": welcome}]
 
@@ -125,10 +125,10 @@ def simulate_call(
 
         reply = agent.chat(agent_msgs, tools=tools)
         if reply.get("tool_calls"):
-            transcript.append({"role": "pickup", "text": tool["pre_call_message"] + " [transfer_to_owner]"})
+            transcript.append({"role": "suno", "text": tool["pre_call_message"] + " [transfer_to_owner]"})
             return transcript, True
         text = (reply.get("content") or "").strip()
-        transcript.append({"role": "pickup", "text": text})
+        transcript.append({"role": "suno", "text": text})
         agent_msgs.append({"role": "assistant", "content": text})
         caller_msgs.append({"role": "user", "content": text})
         if any(p in text.lower() for p in ("pass it on", "have a good day", "not interested")):

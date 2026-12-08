@@ -66,7 +66,7 @@ def execution(status="completed", id_="exec-1", **over):
             "recording_url": "https://example.com/rec.wav",
         },
         "extracted_data": {
-            "Pickup": {
+            "Suno": {
                 "call_bucket": {"objective": "Message", "subjective": ""},
                 "caller_name": {"subjective": "Riya"},
                 "caller_org": {"subjective": "TalentHub"},

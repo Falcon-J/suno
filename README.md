@@ -1,8 +1,10 @@
-# Pickup
+# Suno
 
-**A call screener built on [Bolna](https://www.bolna.ai).** It answers the calls you don't want to spend time on (telecallers, sales reps, other people's AI agents, unknown numbers), finds out what they want, and only bothers you when it matters. Every call ends in a one-line Telegram summary, so nothing gets lost.
+*Bolna speaks for businesses. Suno listens for you.*
 
-Agents that call *on your behalf* already exist. Pickup is the other end of that call.
+**A personal call screener built on [Bolna](https://www.bolna.ai).** "Suno" is Hindi for "listen". It answers the calls you don't want to spend time on (telecallers, sales reps, other people's AI agents, unknown numbers), finds out what they want, and only bothers you when it matters. Every call ends in a one-line Telegram summary, so nothing gets lost.
+
+Agents that call *on your behalf* already exist. Suno is the other end of that call.
 
 > 🎥 Demo video: _add link_ · 📞 Try it: _add browser-call link_
 
@@ -10,7 +12,7 @@ Agents that call *on your behalf* already exist. Pickup is the other end of that
 
 Every call lands in one of three buckets:
 
-| Bucket | Who | What Pickup does |
+| Bucket | Who | What Suno does |
 |---|---|---|
 | **Put through** | Your VIP list, or a real time-critical reason (bank fraud alert, delivery at the door, family emergency) | Transfers the call to your real phone |
 | **Take a message** | Real but not urgent: recruiters, a clinic's AI agent confirming an appointment, friends, new contacts | Gets name, organisation, reason and callback number, reads them back |
@@ -18,7 +20,7 @@ Every call lands in one of three buckets:
 
 ```
 Caller: Hi, I'm an assistant calling for Dr. Mehta's clinic to confirm Friday 11 AM.
-Pickup: Got it: Dr. Mehta's clinic, Friday 11 AM, reply on this number. I'll pass it on.
+Suno: Got it: Dr. Mehta's clinic, Friday 11 AM, reply on this number. I'll pass it on.
 
 Telegram → 📩 Message · Dr. Mehta's Dental Clinic (AI agent)
            Wants to confirm Friday 11 AM appointment. · 0:24
@@ -32,7 +34,7 @@ It speaks English, Hindi and Hinglish, says it's an AI in the first line, keeps 
 sequenceDiagram
     participant C as Caller
     participant B as Bolna agent
-    participant P as Pickup API (FastAPI)
+    participant P as Suno API (FastAPI)
     participant Y as You
     C->>B: call (forwarded from your SIM, or a browser call)
     B->>P: GET /lookup?contact_number=… (Bearer)
@@ -86,7 +88,7 @@ python -m evals.run_evals simulate      # 11 golden calls, no Bolna credit used
 python -m evals.run_evals executions    # judge your last 20 real calls
 ```
 
-**`simulate` is agent-to-agent.** One LLM plays the caller persona from [`evals/cases.yaml`](evals/cases.yaml) (Mom in Hinglish, a pushy card telecaller, a clinic's AI agent, a solar AI sales agent, a recruiter, a bank fraud alert, someone fishing for your location…). Another plays Pickup with the *exact* prompt, welcome line, transfer tool and `/lookup` variables that go live. A judge grades the bucket, read-back, privacy leaks, brevity and language match. Results are stored per prompt hash in `evals/results/`, so every prompt change gets its own row on the scoreboard.
+**`simulate` is agent-to-agent.** One LLM plays the caller persona from [`evals/cases.yaml`](evals/cases.yaml) (Mom in Hinglish, a pushy card telecaller, a clinic's AI agent, a solar AI sales agent, a recruiter, a bank fraud alert, someone fishing for your location…). Another plays Suno with the *exact* prompt, welcome line, transfer tool and `/lookup` variables that go live. A judge grades the bucket, read-back, privacy leaks, brevity and language match. Results are stored per prompt hash in `evals/results/`, so every prompt change gets its own row on the scoreboard.
 
 **`executions`** compares Bolna's `call_bucket` extraction on real calls with an independent judge and prints disagreements.
 
@@ -102,7 +104,7 @@ Prints outcome, time to first audio, and a per-turn STT / LLM / TTS table with s
 
 ## Agent-to-agent
 
-What happens when a Bolna outbound agent calls Pickup? Both greet at once, the caller may decide it reached voicemail, both barge in, nobody hangs up. [docs/agent-to-agent.md](docs/agent-to-agent.md) lists the failure modes, what Pickup does about them, suggestions for outbound agents, and a script that runs the experiment on real calls.
+What happens when a Bolna outbound agent calls Suno? Both greet at once, the caller may decide it reached voicemail, both barge in, nobody hangs up. [docs/agent-to-agent.md](docs/agent-to-agent.md) lists the failure modes, what Suno does about them, suggestions for outbound agents, and a script that runs the experiment on real calls.
 
 ## Run it
 

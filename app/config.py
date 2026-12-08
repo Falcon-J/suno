@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     lookup_token: str = ""
     webhook_token: str = ""
     api_token: str = ""
-    database_url: str = "sqlite:///./pickup.db"
+    database_url: str = "sqlite:///./suno.db"
     contacts_file: str = "contacts.yaml"
     webhook_ip_allowlist: str = ""
 

@@ -6,7 +6,7 @@ def payload():
     return build_agent_payload(
         owner_name="Omkar",
         owner_phone="+919800000000",
-        public_base_url="https://pickup.example.com/",
+        public_base_url="https://suno.example.com/",
         lookup_token="lt",
         webhook_token="wt",
     )
@@ -28,10 +28,10 @@ def test_lookup_and_webhook_urls():
     cfg = payload()["agent_config"]
     assert cfg["ingest_source_config"] == {
         "source_type": "api",
-        "source_url": "https://pickup.example.com/lookup",
+        "source_url": "https://suno.example.com/lookup",
         "source_auth_token": "lt",
     }
-    assert cfg["webhook_url"] == "https://pickup.example.com/webhook?token=wt"
+    assert cfg["webhook_url"] == "https://suno.example.com/webhook?token=wt"
 
 
 def test_prompt_has_owner_and_caller_variables():

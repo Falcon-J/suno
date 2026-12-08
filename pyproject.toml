@@ -1,5 +1,5 @@
 [project]
-name = "pickup"
+name = "suno"
 version = "1.0.0"
 description = "A call screener on Bolna: answers the calls you don't want to take, and tells you what you missed."
 requires-python = ">=3.12"

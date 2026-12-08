@@ -1,12 +1,12 @@
-"""Agent-to-agent experiment: a Bolna *outbound* agent calls Pickup's number.
+"""Agent-to-agent experiment: a Bolna *outbound* agent calls Suno's number.
 
-This is the situation Pickup exists for (an AI agent calling a person) and a situation Bolna's own
+This is the situation Suno exists for (an AI agent calling a person) and a situation Bolna's own
 customers will hit more often (their outbound agents reaching an AI screener). See
 docs/agent-to-agent.md for what to look for.
 
     python -m scripts.agent_to_agent create              # create the caller agent once
-    python -m scripts.agent_to_agent call <caller_agent_id> <pickup_number> [scenario]
-    python -m scripts.agent_to_agent report <execution_id_of_caller> <execution_id_of_pickup>
+    python -m scripts.agent_to_agent call <caller_agent_id> <suno_number> [scenario]
+    python -m scripts.agent_to_agent report <execution_id_of_caller> <execution_id_of_suno>
 
 Each call is a real call and uses Bolna credit (roughly 2 x 6 cents a minute: both sides bill).
 """
@@ -98,7 +98,7 @@ def main(argv: list[str]) -> int:
         res = bolna.make_call(argv[2], argv[3], user_data={"scenario_prompt": SCENARIOS[scenario]})
         print(json.dumps(res, indent=2))
     elif len(argv) >= 4 and argv[1] == "report":
-        for label, ex_id in (("CALLER (Bolna outbound agent)", argv[2]), ("PICKUP (screener)", argv[3])):
+        for label, ex_id in (("CALLER (Bolna outbound agent)", argv[2]), ("SUNO (screener)", argv[3])):
             ex = bolna.get_execution(ex_id)
             call = parse_execution(ex)
             print(f"\n=== {label} ===")

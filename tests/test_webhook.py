@@ -67,7 +67,7 @@ def test_transfer_marks_put_through(client, notifier):
 
 def test_spam_is_sent_silently(client, notifier):
     body = execution(id_="exec-3")
-    body["extracted_data"]["Pickup"]["call_bucket"] = {"objective": "Ended"}
+    body["extracted_data"]["Suno"]["call_bucket"] = {"objective": "Ended"}
     client.post(HOOK, json=body)
     assert notifier.sent[0][1] is True
 
@@ -88,6 +88,6 @@ def test_ip_allowlist(settings, contacts, notifier):
 
 def test_caller_text_is_escaped(client, notifier):
     body = execution(id_="exec-4")
-    body["extracted_data"]["Pickup"]["reason"] = {"subjective": "<script>alert(1)</script>"}
+    body["extracted_data"]["Suno"]["reason"] = {"subjective": "<script>alert(1)</script>"}
     client.post(HOOK, json=body)
     assert "<script>" not in notifier.sent[0][0]

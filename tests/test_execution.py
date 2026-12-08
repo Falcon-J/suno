@@ -14,7 +14,7 @@ def test_flat_legacy_extractions():
 
 
 def test_unclear_bucket_is_kept_as_message():
-    c = parse_execution(execution(extracted_data={"Pickup": {"call_bucket": {"objective": "Unclear"}}}))
+    c = parse_execution(execution(extracted_data={"Suno": {"call_bucket": {"objective": "Unclear"}}}))
     assert c.bucket == "message"
 
 

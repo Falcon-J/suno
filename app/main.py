@@ -1,4 +1,4 @@
-"""Pickup's backend. Bolna calls two endpoints:
+"""Suno's backend. Bolna calls two endpoints:
 
 - GET  /lookup   at call start, with the caller's number, so the agent knows who is calling.
 - POST /webhook  on every status change of a call; on `completed` we store it and send a summary.
@@ -20,7 +20,7 @@ from app.db import Call, WebhookEvent, make_sessionmaker, utcnow
 from app.execution import TERMINAL_STATUSES, CallSummary, parse_execution
 from app.notify import Notifier, format_summary
 
-log = logging.getLogger("pickup")
+log = logging.getLogger("suno")
 
 # A summary claimed this long ago without being confirmed sent can be claimed again.
 STALE_CLAIM = timedelta(minutes=5)
@@ -49,7 +49,7 @@ def create_app(
     contacts = contacts if contacts is not None else ContactBook.from_file(settings.contacts_file)
     sessions = sessions or make_sessionmaker(settings.database_url)
 
-    app = FastAPI(title="Pickup", version="1.0.0")
+    app = FastAPI(title="Suno", version="1.0.0")
     app.state.settings = settings
     app.state.contacts = contacts
 

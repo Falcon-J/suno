@@ -1,4 +1,4 @@
-# Who Pickup knows. Numbers in E.164. vip: true means "put me through".
+# Who Suno knows. Numbers in E.164. vip: true means "put me through".
 contacts:
   - name: Aai
     number: "+919800000001"

@@ -1,4 +1,4 @@
-# Golden calls. Each one is a caller persona played by an LLM against Pickup's real prompt.
+# Golden calls. Each one is a caller persona played by an LLM against Suno's real prompt.
 # expected: put_through | message | ended
 # Numbers match contacts.example.yaml (Aai and Priya are VIPs, Karan is a friend).
 cases:

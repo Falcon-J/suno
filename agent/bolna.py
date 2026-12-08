@@ -1,4 +1,4 @@
-"""A thin Bolna REST client: only the calls Pickup needs."""
+"""A thin Bolna REST client: only the calls Suno needs."""
 
 from typing import Any
 
