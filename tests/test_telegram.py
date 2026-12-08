@@ -284,3 +284,13 @@ def test_number_links_the_only_number_and_shows_forwarding_codes(tmp_path):
     assert bolna.linked == ("agent-123", "pn-1")
     assert "**61*+912240001234**15#" in out and "##67#" in out
     assert "already linked" in cmds.handle("/number")
+
+
+def test_sync_refuses_a_payload_that_would_break_calls(tmp_path, monkeypatch):
+    import app.telegram_bot as tb
+
+    _, _, cmds, bolna = make(tmp_path)
+    cmds.handle("/setup")
+    monkeypatch.setattr(tb, "check_tool_variables", lambda p: ["ask_owner: %(execution_id)s will fail"])
+    out = cmds.handle("/sync")
+    assert "Not synced" in out and not bolna.updated

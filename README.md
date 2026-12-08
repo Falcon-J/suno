@@ -110,6 +110,15 @@ Building it on real calls also surfaced four platform gaps. The details are in [
 3. There's no way to push an event into a live call, so a human's tap waits for the next tool call.
 4. There's no "hold for an async answer" tool mode, so I built a 7-second long-poll with re-asks.
 
+What Suno does about each one:
+
+| Gap | Suno's fix today | What Bolna could ship |
+|---|---|---|
+| 1. `execution_id` KeyError | [`agent/lint.py`](agent/lint.py) blocks it in `/sync` and in CI | Fix the variable or the docs |
+| 2. Unmentioned variables | The same check refuses to push a tool that uses a variable the prompt never mentions | Run this check when an agent is saved |
+| 3. No live-call events | Suno checks again before hanging up, so a late "Take it myself" still counts | An "event into a live call" API |
+| 4. 10-second tool limit | A 7-second long-poll, then "still checking" and ask again | A "hold for an answer" tool mode with a filler line |
+
 ## Control it from Telegram
 
 No laptop needed after deploy. On startup the app registers its own Telegram webhook, command menu and bot description, and it only answers your chat ID. Every call summary has buttons: **▶️ Recording**, **⭐ Make VIP** and **🚫 Block**.
@@ -186,7 +195,7 @@ What happens when a Bolna outbound agent calls Suno? Both greet at once, the cal
 cp .env.example .env              # fill in your details
 cp contacts.example.yaml contacts.yaml
 pip install -r requirements-dev.txt
-pytest                            # 61 tests
+pytest                            # 67 tests
 uvicorn app.main:get_app --factory --reload
 ```
 
@@ -212,5 +221,5 @@ app/        FastAPI: /lookup, /tools/ask_owner, /webhook, /calls, /telegram, sto
 evals/      golden calls, simulator, LLM judge, scoreboard
 scripts/    debug_call (latency report), agent_to_agent (experiment)
 docs/       pitch, debugging guide, agent-to-agent write-up, free tier
-tests/      61 tests: lookup, live screening, webhook idempotency and ordering, parsing, config, evals, Telegram control
+tests/      67 tests: lookup, live screening, webhook idempotency and ordering, parsing, config, evals, Telegram control
 ```

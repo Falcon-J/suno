@@ -41,6 +41,8 @@ These came from real calls, found with `/executions/{id}/log`:
 3. **No way to push a signal into a live call.** The owner's "take it myself" tap can only be honoured when the agent next calls a tool. A mid-call event API (`POST /executions/{id}/event` that the LLM sees as a message) would make human-in-the-loop agents first-class.
 4. **Tool calls must answer within about 10 s.** That's fine, but a human decision takes longer. I used a 7 s long-poll, then "waiting", and the agent re-asks. A built-in "hold for async result" tool mode, with hold music or a filler line, would make this one setting.
 
+Suno already ships its side of 1 and 2: [`agent/lint.py`](../agent/lint.py) checks every tool variable before `/sync` pushes the agent, and in CI. That's the check I'd add to Bolna's save button.
+
 ## Engineering in this repo
 
 - Agent as code: prompt, config, tools and extractions are pushed with the v2 API, so every change is a diff.
@@ -49,7 +51,7 @@ These came from real calls, found with `/executions/{id}/log`:
 - Telegram as the full control plane, no laptop needed: `/setup`, `/sync`, `/vip`, `/screen`, `/quiet`, `/testcall`, `/trace`, `/number`.
 - `/trace` reads Bolna's raw execution log from Telegram. That's how bug 1 above was found.
 - Agent-to-agent evals: an LLM caller plays 11 personas against the real prompt, and an LLM judge grades each call.
-- 61 tests, CI on every push, deployed on Render's free tier.
+- 67 tests, CI on every push, deployed on Render's free tier.
 
 ## Status
 

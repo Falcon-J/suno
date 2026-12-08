@@ -15,6 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from agent.bolna import Bolna, BolnaError
 from agent.config import build_agent_payload
 from agent.extractions import DISPOSITIONS
+from agent.lint import check_tool_variables
 from app.caller_vars import caller_vars, parse_window
 from app.config import Settings
 from app.contacts import Contact, ContactBook, normalize_number
@@ -210,7 +211,13 @@ class TelegramCommands:
         existing = self.agent_id(bolna)
         if existing:
             return f"Your agent already exists: <code>{e(existing)}</code>\nSend /sync to update it."
-        res = bolna.create_agent(self.payload())
+        payload = self.payload()
+        problems = check_tool_variables(payload)
+        if problems:
+            return "❌ <b>Not created</b>: these tool settings would break live calls.\n" + "\n".join(
+                f"• {e(p)}" for p in problems
+            )
+        res = bolna.create_agent(payload)
         agent = str(res.get("agent_id") or "")
         self._set_kv("agent_id", agent)
         bolna.bulk_create_dispositions(agent, DISPOSITIONS)
@@ -226,11 +233,17 @@ class TelegramCommands:
         agent = self.agent_id(bolna)
         if not agent:
             return "No agent yet. Send /setup."
-        bolna.update_agent(agent, self.payload())
+        payload = self.payload()
+        problems = check_tool_variables(payload)
+        if problems:
+            return "❌ <b>Not synced</b>: these tool settings would break live calls.\n" + "\n".join(
+                f"• {e(p)}" for p in problems
+            )
+        bolna.update_agent(agent, payload)
         lines = [
             f"✅ <b>Synced</b> to <code>{e(agent)}</code>",
             "• Prompt and voice settings updated",
-            "• Tools: transfer_to_owner, ask_owner",
+            "• Tools: transfer_to_owner, ask_owner (variables checked ✅)",
         ]
         try:
             replaced = self._replace_dispositions(bolna, agent)
