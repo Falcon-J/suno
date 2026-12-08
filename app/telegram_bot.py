@@ -376,7 +376,7 @@ class TelegramCommands:
 
     def debug(self, args: list[str]) -> str:
         if not args:
-            return "Usage: /debug <execution_id> (get ids from /calls)"
+            return "Usage: /debug &lt;execution_id&gt; (get ids from /calls)"
         from scripts.debug_call import report
 
         bolna = self.bolna_factory()
@@ -407,7 +407,7 @@ class TelegramCommands:
             mark = "✅" if "ask_owner" in names else "❌ missing, send /sync"
             lines.append(f"Agent tools: {e(', '.join(names) or 'none')} {mark}")
         if not execution_id:
-            return "\n".join(lines + ["No calls logged yet. Use /trace <execution_id>."])
+            return "\n".join(lines + ["No calls logged yet. Use /trace &lt;execution_id&gt;."])
         lines.append(f"Call <code>{e(execution_id)}</code>")
         try:
             ex = bolna.get_execution(execution_id) or {}

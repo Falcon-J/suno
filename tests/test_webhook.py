@@ -13,8 +13,8 @@ def test_completed_call_is_stored_and_summarised_once(client, notifier):
     assert len(notifier.sent) == 1
     text, silent = notifier.sent[0]
     assert "New message" in text and "Riya, TalentHub" in text
-    assert "call back +919900000044" in text
-    assert "urgency medium" in text
+    assert "Call back: <code>+919900000044</code>" in text
+    assert "Urgency: medium" in text
     assert silent is False
 
     calls = client.get("/calls", headers=API).json()

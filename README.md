@@ -2,7 +2,7 @@
 
 *Bolna speaks for businesses. Suno listens for you.*
 
-**A personal call screener built on [Bolna](https://www.bolna.ai).** "Suno" is Hindi for "listen". It answers the calls you don't want to spend time on (telecallers, sales reps, other people's AI agents, unknown numbers), finds out what they want, and only bothers you when it matters. Every call ends in a one-line Telegram summary, so nothing gets lost.
+**A personal call screener built on [Bolna](https://www.bolna.ai).** "Suno" is Hindi for "listen". It answers the calls you don't want to spend time on (telecallers, sales reps, other people's AI agents, unknown numbers), finds out what they want, and only bothers you when it matters. Every call ends in a short Telegram summary, so nothing gets lost.
 
 Agents that call *on your behalf* already exist. Suno is the other end of that call.
 
@@ -15,6 +15,24 @@ Agents that call *on your behalf* already exist. Suno is the other end of that c
 3. **The platform** ([How it works](#how-it-works)). Every piece is a Bolna feature: caller lookup, custom functions, transfer, extractions, webhooks, Hinglish voice.
 4. **The feature gap** ([Why Bolna should ship this](#why-bolna-should-ship-this)). This could be a one-click template for individuals, a segment Bolna doesn't serve yet.
 5. **The engineering** ([Engineering notes](#engineering-notes)). Covers human-in-the-loop inside a 10-second tool budget, idempotent webhooks, and debugging from raw execution logs.
+
+## Status
+
+Suno is complete apart from one missing setting: no phone number is attached to the agent yet. Everything that doesn't need a number works and was verified on live calls on Dec 8, 2026, using `/testcall`.
+
+| Feature | Status | Notes |
+|---|---|---|
+| Answering a call, Hinglish voice | ✅ Works | Via `/testcall`, where Suno rings your phone |
+| Live screening card on Telegram, with countdown | ✅ Works | The card updates live, and its buttons reach the call |
+| **Take a message** and **Decline** | ✅ Works | Suno acts on your tap and ends the call politely |
+| Post-call summary on Telegram | ✅ Works | Name, reason, callback number, urgency, duration, plus Recording, VIP and Block buttons |
+| `/trace`, `/debug`, evals, idempotent webhooks | ✅ Works | |
+| **Put through** and **🙋 Take it myself** | ⏸ Needs a number | Transferring a call needs a phone number attached to the agent |
+| Real inbound calls (call forwarding) | ⏸ Needs a number | Indian numbers need business KYC (GST, COI or Udyam), so an individual can't buy one yet |
+
+The two ⏸ rows are a missing setting, not a bug. Link a number with `/number` and set the forwarding codes under [Run it](#run-it). No code changes are needed.
+
+One Bolna platform bug affects Suno: `%(execution_id)s` fails in a custom function unless the LLM passes it. Suno declares it as an LLM parameter so it works. The fix is proposed upstream in [bolna-ai/bolna#1315](https://github.com/bolna-ai/bolna/pull/1315).
 
 ## What it does
 
@@ -30,8 +48,11 @@ Every call lands in one of three buckets:
 Caller: Hi, I'm an assistant calling for Dr. Mehta's clinic to confirm Friday 11 AM.
 Suno: Got it: Dr. Mehta's clinic, Friday 11 AM, reply on this number. I'll pass it on.
 
-Telegram → 📩 Message · Dr. Mehta's Dental Clinic (AI agent)
-           Wants to confirm Friday 11 AM appointment. · 0:24
+Telegram → 📩 New message
+           👤 Dr. Mehta's Dental Clinic (AI agent)
+           💬 Wants to confirm Friday 11 AM appointment.
+           📞 Call back: +91 98… (same number)
+           ⏱ 0:24
 ```
 
 ### Live screening: you decide, mid-call
@@ -109,13 +130,13 @@ Building it on real calls also surfaced four platform gaps. The details are in [
 2. Lookup variables reach tool params only if the prompt mentions them, and nothing warns you.
 3. There's no way to push an event into a live call, so a human's tap waits for the next tool call.
 4. There's no "hold for an async answer" tool mode, so I built a 7-second long-poll with re-asks.
-5. Indian inbound numbers need business KYC (GST, COI or Udyam), so an individual can't get one. Until Bolna adds a consumer path, the demo uses `/testcall`. Everything after the first ring is the same agent, card and transfer.
+5. Indian inbound numbers need business KYC (GST, COI or Udyam), so an individual can't get one. Until Bolna adds a consumer path, the demo uses `/testcall`, and put-through stays off because it needs a number. Everything after the first ring is the same agent and card.
 
 What Suno does about each one:
 
 | Gap | Suno's fix today | What Bolna could ship |
 |---|---|---|
-| 1. `execution_id` KeyError | [`agent/lint.py`](agent/lint.py) blocks it in `/sync` and in CI | Fix the variable or the docs |
+| 1. `execution_id` KeyError | Declares `execution_id` as an LLM parameter; [`agent/lint.py`](agent/lint.py) blocks it otherwise | Fill it server-side: [bolna-ai/bolna#1315](https://github.com/bolna-ai/bolna/pull/1315) |
 | 2. Unmentioned variables | The same check refuses to push a tool that uses a variable the prompt never mentions | Run this check when an agent is saved |
 | 3. No live-call events | Suno checks again before hanging up, so a late "Take it myself" still counts | An "event into a live call" API |
 | 4. 10-second tool limit | A 7-second long-poll, then "still checking" and ask again | A "hold for an answer" tool mode with a filler line |
