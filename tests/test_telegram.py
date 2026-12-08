@@ -31,6 +31,17 @@ class FakeBolna:
     def list_dispositions(self, agent_id):
         return []
 
+    def get_agent(self, agent_id):
+        return self.created[-1] if self.created else {}
+
+    def get_execution_log(self, execution_id):
+        return {
+            "data": [
+                {"component": "llm", "type": "response", "data": "Hello, who is calling?"},
+                {"component": "tool", "type": "request", "tool_name": "ask_owner", "data": '{"call_sid": "abc"}'},
+            ]
+        }
+
     def make_call(self, agent_id, to, from_number=None, user_data=None):
         self.calls.append((agent_id, to, user_data))
         return {"execution_id": "ex-9"}
@@ -224,3 +235,11 @@ def test_screen_toggle_reaches_call_variables(tmp_path):
     cmds.handle("/testcall +919800000007")
     assert bolna.calls[0][2]["screening"] == "off"
     assert bolna.calls[0][2]["caller_number"] == "+919800000007"
+
+
+def test_trace_shows_agent_tools_and_tool_calls(tmp_path):
+    _, _, cmds, _ = make(tmp_path)
+    cmds.handle("/setup")
+    out = cmds.handle("/trace ex-1")
+    assert "ask_owner ✅" in out
+    assert "tool request ask_owner" in out and "abc" in out

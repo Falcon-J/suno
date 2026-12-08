@@ -22,7 +22,7 @@ from app.contacts import Contact, ContactBook, normalize_number
 from app.db import Call, SavedContact, WebhookEvent, make_sessionmaker, utcnow
 from app.execution import TERMINAL_STATUSES, CallSummary, parse_execution
 from app.notify import Notifier, format_summary, summary_buttons
-from app.screening import Screener
+from app.screening import Screener, screen_key
 from app.telegram_bot import COMMANDS, DESCRIPTION, SHORT_DESCRIPTION, TelegramCommands
 
 log = logging.getLogger("suno")
@@ -58,7 +58,8 @@ def create_app(
     commands = commands or TelegramCommands(settings, sessions, contacts)
     screener = Screener(
         sessions,
-        send=lambda text, buttons: notifier.send(text, buttons=buttons),
+        send=lambda text, buttons: notifier.send_message(text, buttons=buttons),
+        edit=notifier.edit_message,
         wait_s=settings.screen_wait_s,
         timeout_s=settings.screen_timeout_s,
     )
@@ -147,10 +148,14 @@ def create_app(
             return "" if value.startswith("%(") else value  # an unfilled Bolna placeholder
 
         number = arg("caller_number")
-        known = find_contact(number) if number and number != "unknown" else None
+        if number == "unknown":
+            number = ""
+        known = find_contact(number) if number else None
+        key = screen_key(arg("call_sid"), arg("execution_id"), number, arg("who"))
+        log.info("ask_owner key=%s who=%r number=%s", key, arg("who"), number[-4:])
         return await run_in_threadpool(
             screener.ask,
-            arg("call_sid"),
+            key,
             arg("who"),
             arg("about"),
             number,
@@ -262,11 +267,10 @@ def create_app(
                 if data.startswith("scr:"):
                     # Decide right here, not in the background: the caller is on hold.
                     _, code, screen_id = (data.split(":") + ["", ""])[:3]
-                    toast = screener.decide(int(screen_id) if screen_id.isdigit() else -1, code)
-                    message_id = (cb.get("message") or {}).get("message_id")
+                    toast = await run_in_threadpool(
+                        screener.decide, int(screen_id) if screen_id.isdigit() else -1, code
+                    )
                     background.add_task(notifier.answer_callback, cb["id"], toast)
-                    if message_id:
-                        background.add_task(notifier.mark_answered, message_id, toast)
                 else:
                     background.add_task(lambda: notifier.answer_callback(cb["id"], commands.handle_callback(data)))
             return {"ok": True}

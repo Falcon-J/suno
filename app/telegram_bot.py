@@ -33,6 +33,7 @@ COMMANDS = [
     ("quiet", "Quiet hours: /quiet 22:00-07:00 or /quiet off"),
     ("testcall", "Suno calls you so you can play a caller"),
     ("debug", "Latency per turn: /debug <execution_id>"),
+    ("trace", "What Suno did on a call, tools included: /trace [id]"),
     ("setup", "Create your Suno agent on Bolna"),
     ("sync", "Push the latest prompt and settings to Bolna"),
     ("help", "What Suno can do"),
@@ -148,6 +149,7 @@ class TelegramCommands:
             "/contacts": self.list_contacts,
             "/calls": self.calls,
             "/debug": self.debug,
+            "/trace": self.trace,
             "/testcall": self.testcall,
         }.get(cmd)
         if handler is None:
@@ -351,6 +353,45 @@ class TelegramCommands:
         except BolnaError:
             bundle = bolna.get_execution(args[0])
         return f"<pre>{e(report(bundle))[:3500]}</pre>"
+
+    def trace(self, args: list[str]) -> str:
+        """Why didn't Suno ask me? Shows whether the live agent has the tool, and every tool
+        request and response Bolna logged for the call, with the exact substituted values."""
+        bolna = self.bolna_factory()
+        agent = self.agent_id(bolna)
+        execution_id = args[0] if args else ""
+        if not execution_id:
+            with self.sessions() as s:
+                last = s.scalars(select(Call).order_by(Call.created_at.desc()).limit(1)).first()
+            execution_id = last.execution_id if last else ""
+        lines = []
+        if agent:
+            cfg = bolna.get_agent(agent) or {}
+            names = [
+                t.get("name", "")
+                for task in (cfg.get("agent_config") or cfg).get("tasks", [])
+                for t in ((task.get("tools_config") or {}).get("api_tools") or {}).get("tools", [])
+            ]
+            mark = "✅" if "ask_owner" in names else "❌ missing, send /sync"
+            lines.append(f"Agent tools: {e(', '.join(names) or 'none')} {mark}")
+        if not execution_id:
+            return "\n".join(lines + ["No calls logged yet. Use /trace <execution_id>."])
+        lines.append(f"Call <code>{e(execution_id)}</code>")
+        data = bolna.get_execution_log(execution_id) or {}
+        entries = data.get("data", data) if isinstance(data, dict) else data
+        shown = 0
+        for entry in entries or []:
+            text = str(entry.get("data", ""))
+            comp = entry.get("component", "")
+            if comp == "tool" or "ask_owner" in text or "transfer" in text.lower():
+                kind = f"{comp} {entry.get('type', '')} {entry.get('tool_name', '')}".strip()
+                lines.append(f"• <b>{e(kind)}</b>: <code>{e(text[:300])}</code>")
+                shown += 1
+            if shown >= 12:
+                break
+        if not shown:
+            lines.append("No tool calls in this call: the LLM never used ask_owner or the transfer.")
+        return "\n".join(lines)
 
     def testcall(self, args: list[str]) -> str:
         to = normalize_number("".join(args)) if args else self.s.owner_phone

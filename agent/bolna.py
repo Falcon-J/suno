@@ -73,6 +73,10 @@ class Bolna:
     def get_execution(self, execution_id: str) -> dict:
         return self._req("GET", f"/executions/{execution_id}")
 
+    def get_execution_log(self, execution_id: str) -> Any:
+        """Raw per-component log: every LLM response and every tool request/response."""
+        return self._req("GET", f"/executions/{execution_id}/log")
+
     def get_execution_debug(self, execution_id: str) -> dict:
         return self._req("GET", f"/executions/{execution_id}/debug")
 

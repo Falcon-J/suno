@@ -54,7 +54,8 @@ def ask_owner_tool(base_url: str, token: str) -> tuple[dict[str, Any], dict[str,
 
     Our backend answers within ~7 s with the owner's decision or "waiting" (Bolna tools must
     answer within ~10 s), so Suno keeps the caller company and asks again.
-    {call_sid} and {caller_number} come from Bolna's context and our /lookup variables.
+    call_sid and execution_id are Bolna system variables; caller_number is one of our /lookup
+    variables and is only substituted because the prompt mentions {caller_number}.
     """
     tool = {
         "key": "custom_task",
@@ -79,11 +80,12 @@ def ask_owner_tool(base_url: str, token: str) -> tuple[dict[str, Any], dict[str,
         "method": "POST",
         "url": f"{base_url}/tools/ask_owner?token={token}",
         "api_token": None,
-        "headers": {},
+        "headers": {"Content-Type": "application/json"},
         "param": {
             "who": "%(who)s",
             "about": "%(about)s",
             "call_sid": "%(call_sid)s",
+            "execution_id": "%(execution_id)s",
             "caller_number": "%(caller_number)s",
         },
     }

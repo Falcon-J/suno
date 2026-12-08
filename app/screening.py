@@ -2,10 +2,13 @@
 
 Flow:
 1. Suno (Bolna) learns who is calling and why, then calls the `ask_owner` tool.
-2. The first call for a call_sid sends a Telegram message with three buttons.
-3. Each tool call waits up to `screen_wait_s` for a tap (Bolna tools must answer within ~10 s).
-   No tap yet: we answer "waiting", Suno says "still checking" and calls the tool again.
-4. After `screen_timeout_s` with no tap, the answer is "timeout" and Suno takes a message.
+2. The first call for a call sends a Telegram card with buttons and a countdown.
+3. Each tool call waits up to `wait_s` for a tap (Bolna tools must answer within ~10 s),
+   updating the countdown on the card. No tap yet: we answer "waiting", Suno says
+   "still checking" and calls the tool again.
+4. After `timeout_s` with no tap, the answer is "timeout" and Suno takes a message.
+5. Take back: after "message" or "timeout" the card keeps a "Take it myself" button. Suno
+   calls ask_owner once more before hanging up, and gets "put_through" if it was tapped.
 """
 
 import html
@@ -19,17 +22,19 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db import Screen, utcnow
 
-DECISIONS = {
-    "p": "put_through",
-    "m": "message",
-    "d": "decline",
-}
+DECISIONS = {"p": "put_through", "m": "message", "d": "decline"}
 
 INSTRUCTIONS = {
     "put_through": "The owner will take this call. Say 'Putting you through now.' and use transfer_to_owner.",
-    "message": "The owner can't talk right now. Take a message: name, reason, best callback number.",
+    "message": (
+        "The owner can't talk right now. Take a message: name, reason, best callback number. "
+        "Before your closing line, call ask_owner once more with the same details."
+    ),
     "decline": "The owner isn't taking this call. Say they can't take it right now, thank them, and end the call.",
-    "timeout": "The owner didn't answer in time. Take a message: name, reason, best callback number.",
+    "timeout": (
+        "The owner didn't answer in time. Take a message: name, reason, best callback number. "
+        "Before your closing line, call ask_owner once more with the same details."
+    ),
     "waiting": (
         "No answer yet. Tell the caller 'Still checking, one moment.' and call ask_owner again with the same details."
     ),
@@ -41,65 +46,115 @@ BUTTON_TOAST = {
     "decline": "🚫 Suno will end the call politely",
 }
 
+STATUS_LINE = {
+    "put_through": "📞 <b>Putting them through to you</b>",
+    "message": "📩 <b>Suno is taking a message</b>",
+    "decline": "🚫 <b>Suno is ending the call politely</b>",
+    "timeout": "⌛ <b>No answer, so Suno is taking a message</b>",
+}
+
+Send = Callable[[str, list[list[dict]]], int | None]  # returns the Telegram message id
+Edit = Callable[[int, str, list[list[dict]]], None]
+
 
 def _aware(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)  # SQLite drops the timezone
 
 
-def screen_text(who: str, about: str, number: str, known_as: str = "", vip: bool = False) -> str:
+def card_header(row: Screen) -> list[str]:
     e = html.escape
-    name = known_as or who or "Unknown caller"
-    lines = ["🔔 <b>Call for you right now</b>", f"<b>{e(name)}</b>{' ⭐' if vip else ''}"]
-    if known_as and who and who.lower() != known_as.lower():
-        lines.append(f"says: {e(who)}")
-    if about:
-        lines.append(f"About: {e(about)}")
-    if number and number != "unknown":
-        lines.append(e(number))
-    lines.append("<i>Tap within 20 seconds, or Suno takes a message.</i>")
+    name = row.known_as or row.who or "Unknown caller"
+    lines = ["🔔 <b>Call for you right now</b>", f"<b>{e(name)}</b>{' ⭐' if row.vip else ''}"]
+    if row.known_as and row.who and row.who.lower() != row.known_as.lower():
+        lines.append(f"says: {e(row.who)}")
+    if row.about:
+        lines.append(f"About: {e(row.about)}")
+    if row.caller_number:
+        lines.append(e(row.caller_number))
+    return lines
+
+
+def countdown_line(seconds_left: int) -> str:
+    if seconds_left <= 5:
+        return f"⚠️ <b>{max(seconds_left, 0)}s</b> left, then Suno takes a message"
+    return f"⏳ Suno takes a message in <b>{seconds_left}s</b>"
+
+
+def ask_buttons(screen_id: int) -> list[list[dict]]:
+    return [
+        [{"text": "📞 Take it myself", "callback_data": f"scr:p:{screen_id}"}],
+        [
+            {"text": "📩 Message", "callback_data": f"scr:m:{screen_id}"},
+            {"text": "🚫 Decline", "callback_data": f"scr:d:{screen_id}"},
+        ],
+    ]
+
+
+def after_buttons(screen_id: int, decision: str) -> list[list[dict]]:
+    """While Suno is taking a message the owner can still take the call back."""
+    if decision in ("message", "timeout"):
+        return [[{"text": "🙋 Take it myself instead", "callback_data": f"scr:p:{screen_id}"}]]
+    return []
+
+
+def render_card(row: Screen, seconds_left: int | None = None) -> str:
+    lines = card_header(row)
+    if row.decision:
+        lines += ["", STATUS_LINE.get(row.decision, "")]
+        if row.decision in ("message", "timeout"):
+            lines.append("<i>Changed your mind? Tap below before Suno hangs up.</i>")
+    elif seconds_left is not None:
+        lines += ["", countdown_line(seconds_left)]
     return "\n".join(lines)
 
 
-def screen_buttons(screen_id: int) -> list[list[dict]]:
-    return [
-        [
-            {"text": "📞 Put me through", "callback_data": f"scr:p:{screen_id}"},
-            {"text": "📩 Message", "callback_data": f"scr:m:{screen_id}"},
-            {"text": "🚫 Decline", "callback_data": f"scr:d:{screen_id}"},
-        ]
-    ]
+def screen_key(call_sid: str, execution_id: str, number: str, who: str) -> str:
+    """Bolna should fill call_sid; fall back so a missing id never skips the owner."""
+    for value in (call_sid, execution_id):
+        if value:
+            return value[:128]
+    return f"nokey:{number}:{who}".lower()[:128]
+
+
+def _tick(seconds_left: int, step: int) -> int:
+    """Countdown shown in steps of `step` seconds, then every second for the last 5."""
+    return seconds_left if seconds_left <= 5 else -(-seconds_left // step) * step
 
 
 class Screener:
     def __init__(
         self,
         sessions: sessionmaker,
-        send: Callable[[str, list[list[dict]]], bool],
+        send: Send,
+        edit: Edit | None = None,
         wait_s: float = 7.0,
         timeout_s: float = 25.0,
         poll_s: float = 0.5,
+        tick_s: int = 5,
         sleep: Callable[[float], None] = time.sleep,
     ):
         self.sessions = sessions
         self.send = send
+        self.edit = edit or (lambda *_: None)
         self.wait_s = wait_s
         self.timeout_s = timeout_s
         self.poll_s = poll_s
+        self.tick_s = tick_s
         self.sleep = sleep
 
-    def ask(
-        self, call_sid: str, who: str, about: str, number: str, known_as: str = "", vip: bool = False
-    ) -> dict[str, str]:
-        if not call_sid:
-            return self._answer("timeout")
-        screen = self._get_or_create(call_sid, who, about, number, known_as, vip)
+    # ---------- the tool call ----------
+
+    def ask(self, key: str, who: str, about: str, number: str, known_as: str = "", vip: bool = False) -> dict:
+        screen_id = self._get_or_create(key, who, about, number, known_as, vip)
         waited = 0.0
+        last_shown: int | None = None
         while True:
             with self.sessions() as s:
-                row = s.get(Screen, screen.id)
+                row = s.get(Screen, screen_id)
                 if row.decision:
                     return self._answer(row.decision)
-                if (utcnow() - _aware(row.asked_at)).total_seconds() >= self.timeout_s:
+                elapsed = (utcnow() - _aware(row.asked_at)).total_seconds()
+                if elapsed >= self.timeout_s:
                     # Conditional so a tap that lands at the same moment still wins.
                     s.execute(
                         update(Screen)
@@ -108,50 +163,75 @@ class Screener:
                     )
                     s.commit()
                     s.refresh(row)
+                    self._show(row)
                     return self._answer(row.decision)
+                shown = _tick(int(self.timeout_s - elapsed + 0.999), self.tick_s)
+                if row.message_id and shown != last_shown:
+                    last_shown = shown
+                    self.edit(row.message_id, render_card(row, shown), ask_buttons(row.id))
             if waited >= self.wait_s:
                 return self._answer("waiting")
             self.sleep(self.poll_s)
             waited += self.poll_s
 
+    # ---------- a button tap ----------
+
     def decide(self, screen_id: int, code: str) -> str:
-        """A Telegram button tap. The first decision wins; later taps are ignored."""
+        """First decision wins, except "take it myself" can still override a message or timeout."""
         decision = DECISIONS.get(code)
         if not decision:
             return "Unknown button"
+        allowed_from = ["", "message", "timeout"] if decision == "put_through" else [""]
         with self.sessions() as s:
             done = s.execute(
                 update(Screen)
-                .where(Screen.id == screen_id, Screen.decision == "")
+                .where(Screen.id == screen_id, Screen.decision.in_(allowed_from))
                 .values(decision=decision, decided_at=utcnow())
             ).rowcount
             s.commit()
-            if done:
-                return BUTTON_TOAST[decision]
             row = s.get(Screen, screen_id)
         if row is None:
             return "I can't find that call any more."
+        if done:
+            self._show(row)
+            return BUTTON_TOAST[decision]
         if row.decision == "timeout":
-            return "Too late: Suno already took a message."
+            return "Suno is already taking a message. Tap 'Take it myself instead' to take the call."
         return "Already decided."
 
-    def _get_or_create(self, call_sid: str, who: str, about: str, number: str, known_as: str, vip: bool) -> Screen:
+    # ---------- helpers ----------
+
+    def _show(self, row: Screen) -> None:
+        if row.message_id:
+            self.edit(row.message_id, render_card(row), after_buttons(row.id, row.decision))
+
+    def _get_or_create(self, key: str, who: str, about: str, number: str, known_as: str, vip: bool) -> int:
         with self.sessions() as s:
-            existing = s.scalars(select(Screen).where(Screen.call_sid == call_sid)).first()
+            existing = s.scalars(select(Screen).where(Screen.call_key == key)).first()
             if existing:
-                return existing
-            row = Screen(call_sid=call_sid[:128], who=who[:256], about=about[:1000], caller_number=number[:32])
+                return existing.id
+            row = Screen(
+                call_key=key,
+                who=who[:256],
+                about=about[:1000],
+                caller_number=number[:32],
+                known_as=known_as[:128],
+                vip=vip,
+                decision="",
+            )
             s.add(row)
             try:
                 s.commit()
             except IntegrityError:  # two tool calls raced; use the one that won
                 s.rollback()
-                return s.scalars(select(Screen).where(Screen.call_sid == call_sid)).one()
-        if not self.send(screen_text(who, about, number, known_as, vip), screen_buttons(row.id)):
-            with self.sessions() as s:  # Telegram is down: don't keep the caller waiting
-                s.execute(update(Screen).where(Screen.id == row.id).values(decision="timeout", decided_at=utcnow()))
-                s.commit()
-        return row
+                return s.scalars(select(Screen).where(Screen.call_key == key)).one().id
+            message_id = self.send(render_card(row, int(self.timeout_s)), ask_buttons(row.id))
+            if message_id is None:  # Telegram is down: don't keep the caller waiting
+                row.decision, row.decided_at = "timeout", utcnow()
+            else:
+                row.message_id = message_id or None
+            s.commit()
+            return row.id
 
     @staticmethod
     def _answer(decision: str) -> dict[str, str]:

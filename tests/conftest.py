@@ -23,6 +23,13 @@ class FakeNotifier:
         self.buttons.append(buttons)
         return True
 
+    def send_message(self, text: str, silent: bool = False, buttons=None) -> int | None:
+        return len(self.sent) + 100 if self.send(text, silent, buttons) else None
+
+    def edit_message(self, message_id: int, text: str, buttons=None) -> None:
+        self.edits = getattr(self, "edits", [])
+        self.edits.append((message_id, text, buttons))
+
     def answer_callback(self, callback_id: str, text: str) -> None:
         self.callbacks.append(text)
 

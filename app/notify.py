@@ -66,9 +66,13 @@ class Notifier:
         return self.client.post(f"https://api.telegram.org/bot{self.bot_token}/{method}", json=body)
 
     def send(self, text: str, silent: bool = False, buttons: list[list[dict]] | None = None) -> bool:
+        return self.send_message(text, silent, buttons) is not None
+
+    def send_message(self, text: str, silent: bool = False, buttons: list[list[dict]] | None = None) -> int | None:
+        """Send and return Telegram's message id (0 when Telegram isn't configured), or None on failure."""
         if not self.enabled:
-            log.info("Telegram not configured; summary:\n%s", text)
-            return True
+            log.info("Telegram not configured; message:\n%s", text)
+            return 0
         body = {
             "chat_id": self.chat_id,
             "text": text,
@@ -81,24 +85,29 @@ class Notifier:
         resp = self._api("sendMessage", body)
         if resp.status_code != 200:
             log.warning("Telegram send failed: %s %s", resp.status_code, resp.text[:200])
-            return False
-        return True
+            return None
+        return int((resp.json().get("result") or {}).get("message_id") or 0)
+
+    def edit_message(self, message_id: int, text: str, buttons: list[list[dict]] | None = None) -> None:
+        if not self.enabled or not message_id:
+            return
+        body = {
+            "chat_id": self.chat_id,
+            "message_id": message_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+            "reply_markup": {"inline_keyboard": buttons or []},
+        }
+        try:
+            resp = self._api("editMessageText", body)
+            if resp.status_code != 200 and "not modified" not in resp.text:
+                log.warning("Telegram edit failed: %s %s", resp.status_code, resp.text[:200])
+        except Exception as err:  # a failed countdown tick must never break the call
+            log.warning("Telegram edit error: %s", err)
 
     def answer_callback(self, callback_id: str, text: str) -> None:
         self._api("answerCallbackQuery", {"callback_query_id": callback_id, "text": text[:190]})
-
-    def mark_answered(self, message_id: int, note: str) -> None:
-        """Swap the screening buttons for the decision, so an old question can't be tapped again."""
-        if not self.enabled:
-            return
-        self._api(
-            "editMessageReplyMarkup",
-            {
-                "chat_id": self.chat_id,
-                "message_id": message_id,
-                "reply_markup": {"inline_keyboard": [[{"text": note, "callback_data": "noop"}]]},
-            },
-        )
 
     def configure_bot(self, commands: list[tuple[str, str]], description: str, short_description: str) -> None:
         """Command menu, profile texts: what makes the bot look like a product, not a script."""

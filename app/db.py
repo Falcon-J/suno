@@ -75,11 +75,14 @@ class SavedContact(Base):
 class Screen(Base):
     """A live call waiting for the owner's decision on Telegram (put through, message, decline)."""
 
-    __tablename__ = "screens"
+    __tablename__ = "screens_v2"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    call_sid: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    call_key: Mapped[str] = mapped_column(String(128), unique=True, index=True)  # call_sid, else execution id
     caller_number: Mapped[str] = mapped_column(String(32), default="")
+    known_as: Mapped[str] = mapped_column(String(128), default="")
+    vip: Mapped[bool] = mapped_column(Boolean, default=False)
+    message_id: Mapped[int | None] = mapped_column(Integer, nullable=True)  # the Telegram card
     who: Mapped[str] = mapped_column(String(256), default="")
     about: Mapped[str] = mapped_column(Text, default="")
     decision: Mapped[str] = mapped_column(String(16), default="")  # put_through | message | decline | timeout

@@ -3,47 +3,82 @@ from fastapi.testclient import TestClient
 from app.config import Settings
 from app.db import make_sessionmaker
 from app.main import create_app
-from app.screening import Screener
+from app.screening import Screener, screen_key
 from tests.conftest import FakeNotifier
 
 
 def screener(tmp_path, **kw):
-    sent = []
+    sent, edits = [], []
     sessions = make_sessionmaker(f"sqlite:///{tmp_path}/s.db")
-    s = Screener(sessions, send=lambda t, b: sent.append((t, b)) or True, sleep=lambda _: None, **kw)
-    return s, sent
+    s = Screener(
+        sessions,
+        send=lambda t, b: sent.append((t, b)) or 500 + len(sent),
+        edit=lambda mid, t, b: edits.append((mid, t, b)),
+        sleep=lambda _: None,
+        **kw,
+    )
+    return s, sent, edits
 
 
-def test_first_ask_sends_one_question_and_waits(tmp_path):
-    s, sent = screener(tmp_path, wait_s=1.0, timeout_s=60)
+def test_first_ask_sends_one_card_with_countdown(tmp_path):
+    s, sent, edits = screener(tmp_path, wait_s=1.0, timeout_s=25)
     assert s.ask("sid-1", "Rahul, HDFC", "credit card", "+919800000007")["owner_decision"] == "waiting"
     assert s.ask("sid-1", "Rahul, HDFC", "credit card", "+919800000007")["owner_decision"] == "waiting"
     assert len(sent) == 1
     text, buttons = sent[0]
-    assert "Rahul, HDFC" in text and "credit card" in text
-    assert [b["callback_data"] for b in buttons[0]] == ["scr:p:1", "scr:m:1", "scr:d:1"]
+    assert "Rahul, HDFC" in text and "credit card" in text and "25s" in text
+    assert [b["callback_data"] for row in buttons for b in row] == ["scr:p:1", "scr:m:1", "scr:d:1"]
+    assert edits and edits[0][0] == 501 and "⏳" in edits[0][1]
 
 
 def test_tap_decides_and_first_tap_wins(tmp_path):
-    s, _ = screener(tmp_path, wait_s=0, timeout_s=60)
+    s, _, edits = screener(tmp_path, wait_s=0, timeout_s=60)
     s.ask("sid-1", "Aai", "dinner", "+919800000001")
     assert "Putting them through" in s.decide(1, "p")
     assert s.decide(1, "d") == "Already decided."
     answer = s.ask("sid-1", "Aai", "dinner", "+919800000001")
     assert answer["owner_decision"] == "put_through"
     assert "transfer_to_owner" in answer["instruction"]
+    assert "Putting them through" in edits[-1][1] and edits[-1][2] == []
 
 
-def test_no_tap_times_out_to_a_message(tmp_path):
-    s, _ = screener(tmp_path, wait_s=0, timeout_s=0)
-    assert s.ask("sid-1", "Someone", "something", "")["owner_decision"] == "timeout"
-    assert s.decide(1, "p").startswith("Too late")
+def test_no_tap_times_out_then_owner_takes_it_back(tmp_path):
+    s, _, edits = screener(tmp_path, wait_s=0, timeout_s=0)
+    first = s.ask("sid-1", "Someone", "something", "")
+    assert first["owner_decision"] == "timeout"
+    assert "ask_owner once more" in first["instruction"]
+    assert "Take it myself instead" in str(edits[-1][2])
+    # Owner taps "take it myself" while Suno is still taking the message.
+    assert "Putting them through" in s.decide(1, "p")
+    assert s.ask("sid-1", "Someone", "something", "")["owner_decision"] == "put_through"
+
+
+def test_message_can_be_taken_back_but_decline_is_final(tmp_path):
+    s, _, _ = screener(tmp_path, wait_s=0, timeout_s=60)
+    s.ask("a", "X", "Y", "")
+    s.decide(1, "m")
+    assert "Putting them through" in s.decide(1, "p")
+    s.ask("b", "X", "Y", "")
+    s.decide(2, "d")
+    assert s.decide(2, "p") == "Already decided."
+
+
+def test_countdown_warns_in_the_last_five_seconds():
+    from app.screening import _tick, countdown_line
+
+    assert _tick(23, 5) == 25 and _tick(7, 5) == 10 and _tick(4, 5) == 4
+    assert "⚠️" in countdown_line(4) and "⏳" in countdown_line(15)
 
 
 def test_telegram_down_does_not_hold_the_caller(tmp_path):
     sessions = make_sessionmaker(f"sqlite:///{tmp_path}/s.db")
-    s = Screener(sessions, send=lambda t, b: False, wait_s=5, timeout_s=60, sleep=lambda _: None)
+    s = Screener(sessions, send=lambda t, b: None, wait_s=5, timeout_s=60, sleep=lambda _: None)
     assert s.ask("sid-1", "X", "Y", "")["owner_decision"] == "timeout"
+
+
+def test_missing_call_id_still_asks_the_owner():
+    assert screen_key("", "exec-1", "", "x") == "exec-1"
+    assert screen_key("", "", "+91980", "Rahul").startswith("nokey:")
 
 
 def make_app(tmp_path, contacts):
@@ -58,7 +93,6 @@ def make_app(tmp_path, contacts):
         screen_wait_s=0,
     )
     notifier = FakeNotifier()
-    notifier.mark_answered = lambda *a: None
     app = create_app(settings, notifier, contacts, make_sessionmaker(settings.database_url))
     return TestClient(app), notifier, settings
 
@@ -80,6 +114,13 @@ def test_ask_owner_endpoint_end_to_end(tmp_path, contacts):
 
     r = client.post("/tools/ask_owner?token=hook-secret", json=body)
     assert r.json()["owner_decision"] == "put_through"
+
+
+def test_unfilled_placeholders_are_ignored(tmp_path, contacts):
+    client, notifier, _ = make_app(tmp_path, contacts)
+    body = {"call_sid": "%(call_sid)s", "execution_id": "ex-1", "who": "R", "about": "y", "caller_number": "%(x)s"}
+    assert client.post("/tools/ask_owner?token=hook-secret", json=body).json()["owner_decision"] == "waiting"
+    assert len(notifier.sent) == 1
 
 
 def test_someone_else_cannot_tap(tmp_path, contacts):
@@ -104,6 +145,8 @@ def test_agent_has_ask_owner_tool_and_prompt_rules():
     tools = p["agent_config"]["tasks"][0]["tools_config"]["api_tools"]
     params = tools["tools_params"]["ask_owner"]
     assert params["url"] == "https://suno.example/tools/ask_owner?token=w"
+    assert params["headers"]["Content-Type"] == "application/json"
     assert params["param"]["call_sid"] == "%(call_sid)s"
-    assert params["param"]["caller_number"] == "%(caller_number)s"
-    assert "{screening}" in p["agent_prompts"]["task_1"]["system_prompt"]
+    prompt = p["agent_prompts"]["task_1"]["system_prompt"]
+    # Bolna only substitutes a lookup variable into tool params if the prompt mentions it.
+    assert "{caller_number}" in prompt and "{screening}" in prompt
