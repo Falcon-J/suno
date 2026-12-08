@@ -26,6 +26,21 @@ Telegram → 📩 Message · Dr. Mehta's Dental Clinic (AI agent)
            Wants to confirm Friday 11 AM appointment. · 0:24
 ```
 
+### Live screening: you decide, mid-call
+
+With `/screen on` (the default), Suno doesn't guess. Once it knows who is calling and why, it says "one moment, let me check if they're free" and asks you on Telegram:
+
+```
+🔔 Call for you right now
+Rahul, HDFC Bank
+About: credit card limit increase
+[📞 Put me through] [📩 Message] [🚫 Decline]
+```
+
+Tap a button and Suno does it: transfers the call, takes a message, or ends politely. No tap within 20 seconds and Suno takes a message. Blocked numbers, obvious spam and quiet hours are handled without asking.
+
+Under the hood it's a Bolna custom function, `ask_owner`, that hits `POST /tools/ask_owner`. Bolna tool calls must answer within about 10 seconds, so the endpoint long-polls for up to 7 seconds and then answers `waiting`. Suno says "still checking" and calls it again. The first decision wins, so a late tap after the timeout can't override a message already being taken.
+
 It speaks English, Hindi and Hinglish, says it's an AI in the first line, keeps calls under a minute, and never shares where you are or what you're doing.
 
 ## How it works
@@ -81,6 +96,7 @@ No laptop needed after deploy. On startup the app registers its own Telegram web
 | `/contact +91 98… Name` | Saves a known contact: Suno takes a message |
 | `/block +91 98…` | Screen this number out every time |
 | `/remove +91 98…` or `/remove Name`, `/contacts` | Manage contacts |
+| `/screen on`, `/screen off` | Live screening: Suno asks you on Telegram before deciding |
 | `/quiet 22:00-07:00`, `/quiet off` | Quiet hours: only real emergencies get through, even for VIPs |
 | `/calls` | Last 5 calls with their execution IDs |
 | `/debug <execution_id>` | Per-turn latency report for one call |

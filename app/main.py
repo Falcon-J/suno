@@ -11,6 +11,7 @@ from datetime import timedelta
 from typing import Annotated, Any
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
@@ -21,6 +22,7 @@ from app.contacts import Contact, ContactBook, normalize_number
 from app.db import Call, SavedContact, WebhookEvent, make_sessionmaker, utcnow
 from app.execution import TERMINAL_STATUSES, CallSummary, parse_execution
 from app.notify import Notifier, format_summary, summary_buttons
+from app.screening import Screener
 from app.telegram_bot import COMMANDS, DESCRIPTION, SHORT_DESCRIPTION, TelegramCommands
 
 log = logging.getLogger("suno")
@@ -54,6 +56,12 @@ def create_app(
     sessions = sessions or make_sessionmaker(settings.database_url)
 
     commands = commands or TelegramCommands(settings, sessions, contacts)
+    screener = Screener(
+        sessions,
+        send=lambda text, buttons: notifier.send(text, buttons=buttons),
+        wait_s=settings.screen_wait_s,
+        timeout_s=settings.screen_timeout_s,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -106,7 +114,49 @@ def create_app(
             raise HTTPException(401, "bad token")
         c = find_contact(contact_number)
         log.info("lookup %s execution=%s known=%s", contact_number[-4:], execution_id, bool(c))
-        return caller_vars(c, commands.quiet_window())
+        return caller_vars(c, commands.quiet_window(), number=contact_number, screening=commands.screening())
+
+    def _check_source(request: Request) -> None:
+        allow = settings.allowed_webhook_ips
+        if allow:
+            client_ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (
+                request.client.host if request.client else ""
+            )
+            if client_ip not in allow:
+                raise HTTPException(403, "ip not allowed")
+
+    # ---------- during the call: live screening ----------
+
+    @app.post("/tools/ask_owner")
+    async def ask_owner(request: Request, token: str | None = Query(None)) -> dict[str, str]:
+        """Bolna custom function. Asks the owner on Telegram and returns their decision,
+        or "waiting" after a few seconds so the tool call never hits Bolna's timeout."""
+        if not _token_ok(token, settings.webhook_token):
+            raise HTTPException(401, "bad token")
+        _check_source(request)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        args = {**dict(request.query_params), **body}
+
+        def arg(name: str) -> str:
+            value = str(args.get(name) or "").strip()
+            return "" if value.startswith("%(") else value  # an unfilled Bolna placeholder
+
+        number = arg("caller_number")
+        known = find_contact(number) if number and number != "unknown" else None
+        return await run_in_threadpool(
+            screener.ask,
+            arg("call_sid"),
+            arg("who"),
+            arg("about"),
+            number,
+            known.name if known else "",
+            bool(known and known.vip),
+        )
 
     # ---------- call end ----------
 
@@ -147,13 +197,7 @@ def create_app(
     ) -> dict[str, Any]:
         if not _token_ok(token, settings.webhook_token):
             raise HTTPException(401, "bad token")
-        allow = settings.allowed_webhook_ips
-        if allow:
-            client_ip = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip() or (
-                request.client.host if request.client else ""
-            )
-            if client_ip not in allow:
-                raise HTTPException(403, "ip not allowed")
+        _check_source(request)
 
         try:
             payload = await request.json()
@@ -212,11 +256,19 @@ def create_app(
             raise HTTPException(401, "bad secret")
         update_ = await request.json()
         cb = update_.get("callback_query")
-        if cb:  # a button under a call summary
+        if cb:  # a button under a call summary, or a live screening question
             if str((cb.get("from") or {}).get("id", "")) == str(settings.telegram_chat_id):
-                background.add_task(
-                    lambda: notifier.answer_callback(cb["id"], commands.handle_callback(cb.get("data", "")))
-                )
+                data = cb.get("data", "")
+                if data.startswith("scr:"):
+                    # Decide right here, not in the background: the caller is on hold.
+                    _, code, screen_id = (data.split(":") + ["", ""])[:3]
+                    toast = screener.decide(int(screen_id) if screen_id.isdigit() else -1, code)
+                    message_id = (cb.get("message") or {}).get("message_id")
+                    background.add_task(notifier.answer_callback, cb["id"], toast)
+                    if message_id:
+                        background.add_task(notifier.mark_answered, message_id, toast)
+                else:
+                    background.add_task(lambda: notifier.answer_callback(cb["id"], commands.handle_callback(data)))
             return {"ok": True}
         msg = update_.get("message") or update_.get("edited_message") or {}
         chat_id = str((msg.get("chat") or {}).get("id", ""))

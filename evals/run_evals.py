@@ -24,6 +24,7 @@ from typing import Any
 import yaml
 
 from agent.config import WELCOME, render_prompt, transfer_tool
+from app.caller_vars import caller_vars
 from app.contacts import ContactBook
 from evals.llm import LLM
 
@@ -73,15 +74,8 @@ def prompt_version(owner_name: str) -> str:
 
 
 def lookup_vars(contacts: ContactBook, number: str) -> dict[str, str]:
-    c = contacts.find(number)
-    if c is None:
-        return {"caller_name": "", "relation": "unknown", "is_vip": "no", "greeting": "Hi there"}
-    return {
-        "caller_name": c.name,
-        "relation": c.relation,
-        "is_vip": "yes" if c.vip else "no",
-        "greeting": f"Hi {c.name}",
-    }
+    """Same variables /lookup returns. Screening is off: evals grade Suno's own decisions."""
+    return caller_vars(contacts.find(number), "", number=number, screening="off")
 
 
 def fill(template: str, values: dict[str, str]) -> str:

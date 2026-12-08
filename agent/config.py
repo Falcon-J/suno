@@ -49,6 +49,47 @@ def transfer_tool(owner_phone: str) -> tuple[dict[str, Any], dict[str, Any]]:
     return tool, params
 
 
+def ask_owner_tool(base_url: str, token: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Custom function: Suno asks the owner on Telegram, mid-call, what to do with this caller.
+
+    Our backend answers within ~7 s with the owner's decision or "waiting" (Bolna tools must
+    answer within ~10 s), so Suno keeps the caller company and asks again.
+    {call_sid} and {caller_number} come from Bolna's context and our /lookup variables.
+    """
+    tool = {
+        "key": "custom_task",
+        "name": "ask_owner",
+        "description": (
+            "Ask the owner, live, what to do with this caller. Use it when screening is 'on', once you "
+            "know who is calling and why, and the caller is not blocked and not obvious spam or sales. "
+            "Returns owner_decision (put_through, message, decline, timeout or waiting) and an instruction "
+            "to follow. If it says waiting, call it again."
+        ),
+        "pre_call_message": "One moment, let me check if they're free.",
+        "parameters": {
+            "type": "object",
+            "required": ["who", "about"],
+            "properties": {
+                "who": {"type": "string", "description": "Caller's name and organisation, in English letters"},
+                "about": {"type": "string", "description": "Why they are calling, one short English sentence"},
+            },
+        },
+    }
+    params = {
+        "method": "POST",
+        "url": f"{base_url}/tools/ask_owner?token={token}",
+        "api_token": None,
+        "headers": {},
+        "param": {
+            "who": "%(who)s",
+            "about": "%(about)s",
+            "call_sid": "%(call_sid)s",
+            "caller_number": "%(caller_number)s",
+        },
+    }
+    return tool, params
+
+
 def build_agent_payload(
     *,
     owner_name: str,
@@ -60,6 +101,7 @@ def build_agent_payload(
 ) -> dict[str, Any]:
     base = public_base_url.rstrip("/")
     tool, params = transfer_tool(owner_phone)
+    ask, ask_params = ask_owner_tool(base, webhook_token)
     welcome = WELCOME.replace("{owner_name}", owner_name)
 
     return {
@@ -107,11 +149,14 @@ def build_agent_payload(
                         },
                         "input": {"provider": telephony_provider, "format": "wav"},
                         "output": {"provider": telephony_provider, "format": "wav"},
-                        "api_tools": {"tools": [tool], "tools_params": {tool["name"]: params}},
+                        "api_tools": {
+                            "tools": [tool, ask],
+                            "tools_params": {tool["name"]: params, ask["name"]: ask_params},
+                        },
                     },
                     "toolchain": {"execution": "parallel", "pipelines": [["transcriber", "llm", "synthesizer"]]},
                     "task_config": {
-                        "call_terminate": 120,  # a screening call should never run past 2 minutes
+                        "call_terminate": 150,  # a screening call should never run past 2.5 minutes
                         "hangup_after_silence": 10,
                         "number_of_words_for_interruption": 2,
                         "incremental_delay": 300,

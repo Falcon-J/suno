@@ -72,6 +72,21 @@ class SavedContact(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class Screen(Base):
+    """A live call waiting for the owner's decision on Telegram (put through, message, decline)."""
+
+    __tablename__ = "screens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    call_sid: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    caller_number: Mapped[str] = mapped_column(String(32), default="")
+    who: Mapped[str] = mapped_column(String(256), default="")
+    about: Mapped[str] = mapped_column(Text, default="")
+    decision: Mapped[str] = mapped_column(String(16), default="")  # put_through | message | decline | timeout
+    asked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class KV(Base):
     """Small runtime settings, e.g. the Bolna agent id created from Telegram."""
 

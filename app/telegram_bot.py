@@ -29,6 +29,7 @@ COMMANDS = [
     ("block", "Never take this number: /block +91…"),
     ("remove", "Forget a number: /remove +91…"),
     ("contacts", "List saved contacts"),
+    ("screen", "Ask me live before Suno decides: /screen on or off"),
     ("quiet", "Quiet hours: /quiet 22:00-07:00 or /quiet off"),
     ("testcall", "Suno calls you so you can play a caller"),
     ("debug", "Latency per turn: /debug <execution_id>"),
@@ -49,7 +50,8 @@ HELP = (
     "<b>Calls</b>\n/calls – last 5 calls\n/debug &lt;id&gt; – latency per turn\n/testcall – Suno rings you\n\n"
     "<b>People</b>\n/vip +91… Name – always put through\n/contact +91… Name – takes a message\n"
     "/block +91… – screen out\n/remove +91… · /contacts\n\n"
-    "<b>Rules</b>\n/quiet 22:00-07:00 – only emergencies get through\n/quiet off\n\n"
+    "<b>Rules</b>\n/screen on – Suno asks you here, live, before deciding\n/screen off – Suno decides alone\n"
+    "/quiet 22:00-07:00 – only emergencies get through\n/quiet off\n\n"
     "<b>Setup</b>\n/status · /setup · /sync"
 )
 
@@ -94,6 +96,10 @@ class TelegramCommands:
         stored = self._kv("quiet_hours")
         return self.s.quiet_hours if stored == "" else ("" if stored == "off" else stored)
 
+    def screening(self) -> str:
+        """Live screening is on unless turned off with /screen off."""
+        return "off" if self._kv("screening") == "off" else "on"
+
     def agent_name(self) -> str:
         return f"Suno for {self.s.owner_name}"
 
@@ -136,6 +142,7 @@ class TelegramCommands:
             "/vip": lambda a: self.add_contact(a, vip=True),
             "/block": lambda a: self.add_contact(a, vip=False, blocked=True),
             "/quiet": self.quiet,
+            "/screen": self.screen,
             "/contact": lambda a: self.add_contact(a, vip=False),
             "/remove": self.remove_contact,
             "/contacts": self.list_contacts,
@@ -176,6 +183,7 @@ class TelegramCommands:
             n_saved = s.scalar(select(func.count()).select_from(SavedContact)) or 0
         window = self.quiet_window()
         lines.append(f"Quiet hours: {e(window)}" if window else "Quiet hours: off")
+        lines.append(f"Live screening: {self.screening()}")
         lines.append(f"Calls logged: {n_calls} · Contacts: {n_saved + len(self.file_contacts)}")
         if self.s.database_url.startswith("sqlite"):
             lines.append(
@@ -242,8 +250,24 @@ class TelegramCommands:
         self._set_kv("quiet_hours", raw)
         return f"🌙 Quiet hours set: <b>{e(raw)}</b>. Only real emergencies get through then, even for VIPs."
 
+    def screen(self, args: list[str]) -> str:
+        choice = "".join(args).lower()
+        if choice in ("on", "off"):
+            self._set_kv("screening", choice)
+        elif choice:
+            return "Use /screen on or /screen off"
+        if self.screening() == "on":
+            return (
+                "🔔 Live screening is <b>on</b>. When someone calls, Suno asks who it is and why, then asks you "
+                "here: put through, message or decline. No tap in 20 seconds and Suno takes a message.\n"
+                "Blocked numbers and obvious spam are handled without asking. /screen off to let Suno decide alone."
+            )
+        return "Live screening is <b>off</b>. Suno decides by your VIP list and rules. /screen on to be asked."
+
     def handle_callback(self, data: str) -> str:
         """Buttons under a call summary: make the caller a VIP, or block them."""
+        if data == "noop":
+            return "Already handled."
         action, _, execution_id = (data or "").partition(":")
         with self.sessions() as s:
             call = s.get(Call, execution_id)
@@ -337,7 +361,9 @@ class TelegramCommands:
         if not agent:
             return "No agent yet. Send /setup."
         contact = self.find_contact(to)
-        res = bolna.make_call(agent, to, user_data=caller_vars(contact, self.quiet_window()))
+        res = bolna.make_call(
+            agent, to, user_data=caller_vars(contact, self.quiet_window(), number=to, screening=self.screening())
+        )
         ex = res.get("execution_id") or res.get("id") or ""
         if contact:
             tag = "VIP, can be put through" if contact.vip else e(contact.relation or "contact")

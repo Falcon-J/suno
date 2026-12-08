@@ -26,6 +26,11 @@ class Settings(BaseSettings):
     webhook_ip_allowlist: str = ""
     quiet_hours: str = ""  # default quiet window, e.g. "22:00-07:00"; /quiet in Telegram overrides it
 
+    # Live screening: each ask_owner tool call waits this long for a tap (Bolna tools must answer
+    # within ~10 s), and after screen_timeout_s in total Suno stops waiting and takes a message.
+    screen_wait_s: float = 7.0
+    screen_timeout_s: float = 25.0
+
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
 

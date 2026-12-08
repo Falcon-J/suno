@@ -214,3 +214,13 @@ def test_testcall_to_saved_vip_passes_their_details(tmp_path):
     assert "Rahul" in reply and "VIP" in reply
     vars_ = bolna.calls[0][2]
     assert vars_["caller_name"] == "Rahul" and vars_["is_vip"] == "yes"
+
+
+def test_screen_toggle_reaches_call_variables(tmp_path):
+    _, _, cmds, bolna = make(tmp_path)
+    cmds.handle("/setup")
+    assert "on" in cmds.handle("/screen")
+    assert "off" in cmds.handle("/screen off")
+    cmds.handle("/testcall +919800000007")
+    assert bolna.calls[0][2]["screening"] == "off"
+    assert bolna.calls[0][2]["caller_number"] == "+919800000007"

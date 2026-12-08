@@ -87,6 +87,19 @@ class Notifier:
     def answer_callback(self, callback_id: str, text: str) -> None:
         self._api("answerCallbackQuery", {"callback_query_id": callback_id, "text": text[:190]})
 
+    def mark_answered(self, message_id: int, note: str) -> None:
+        """Swap the screening buttons for the decision, so an old question can't be tapped again."""
+        if not self.enabled:
+            return
+        self._api(
+            "editMessageReplyMarkup",
+            {
+                "chat_id": self.chat_id,
+                "message_id": message_id,
+                "reply_markup": {"inline_keyboard": [[{"text": note, "callback_data": "noop"}]]},
+            },
+        )
+
     def configure_bot(self, commands: list[tuple[str, str]], description: str, short_description: str) -> None:
         """Command menu, profile texts: what makes the bot look like a product, not a script."""
         self._api("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in commands]})

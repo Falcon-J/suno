@@ -30,7 +30,13 @@ def in_window(now: time, window: tuple[time, time] | None) -> bool:
     return now >= start or now < end  # crosses midnight
 
 
-def caller_vars(contact: Contact | None, quiet_window: str = "", now: datetime | None = None) -> dict[str, str]:
+def caller_vars(
+    contact: Contact | None,
+    quiet_window: str = "",
+    now: datetime | None = None,
+    number: str = "",
+    screening: str = "on",
+) -> dict[str, str]:
     now = (now or datetime.now(TZ)).astimezone(TZ)
     try:
         quiet = in_window(now.time(), parse_window(quiet_window))
@@ -39,6 +45,10 @@ def caller_vars(contact: Contact | None, quiet_window: str = "", now: datetime |
     base = {
         "local_time": now.strftime("%A %I:%M %p"),
         "quiet_hours": "yes" if quiet else "no",
+        # Live screening: Suno asks the owner on Telegram before deciding. The ask_owner tool
+        # sends caller_number back to us, so the owner sees who is on the line.
+        "screening": "on" if screening == "on" else "off",
+        "caller_number": number or "unknown",
     }
     if contact is None:
         return {"caller_name": "", "relation": "unknown", "is_vip": "no", "greeting": "Hi there", **base}

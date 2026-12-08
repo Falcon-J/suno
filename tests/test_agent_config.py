@@ -19,7 +19,7 @@ def test_pipeline_is_array_of_arrays():
 
 def test_transfer_tool_wired_to_owner_phone():
     tools = payload()["agent_config"]["tasks"][0]["tools_config"]["api_tools"]
-    (tool,) = tools["tools"]
+    tool = next(t for t in tools["tools"] if t["key"] == "transfer_call")
     assert tool["key"] == "transfer_call"
     assert tools["tools_params"][tool["name"]]["param"]["call_transfer_number"] == "+919800000000"
 
