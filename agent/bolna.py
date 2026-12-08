@@ -47,6 +47,9 @@ class Bolna:
         """Run the agent's extractions on a transcript without placing a call."""
         return self._req("POST", f"/v2/agent/{agent_id}/dispositions/test", json={"transcript": transcript})
 
+    def delete_disposition(self, disposition_id: str) -> Any:
+        return self._req("DELETE", f"/dispositions/{disposition_id}")
+
     def list_dispositions(self, agent_id: str) -> Any:
         return self._req("GET", "/dispositions/", params={"agent_id": agent_id})
 

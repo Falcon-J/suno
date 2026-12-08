@@ -36,7 +36,7 @@ DISPOSITIONS = [
     {
         "name": "caller_name",
         "category": CATEGORY,
-        "question": "What name did the caller give for themselves? Return only the name. If they gave none, return an empty string.",
+        "question": "What name did the caller give for themselves? Return only the name. If they gave none, return an empty string. Always write names in English letters (transliterate Hindi or other scripts, e.g. 'समीर' -> 'Sameer').",
         "is_objective": False,
         "is_subjective": True,
         "subjective_type": "text",
@@ -44,7 +44,7 @@ DISPOSITIONS = [
     {
         "name": "caller_org",
         "category": CATEGORY,
-        "question": "Which company, clinic, bank or person is the caller calling from or on behalf of? Return only that name. If none was said, return an empty string.",
+        "question": "Which company, clinic, bank or person is the caller calling from or on behalf of? Return only that name. If none was said, return an empty string. Always write names in English letters (transliterate Hindi or other scripts, e.g. 'समीर' -> 'Sameer').",
         "is_objective": False,
         "is_subjective": True,
         "subjective_type": "text",
@@ -52,7 +52,7 @@ DISPOSITIONS = [
     {
         "name": "reason",
         "category": CATEGORY,
-        "question": "In one short sentence (under 15 words), why did the caller call? Write it for the owner, e.g. 'Wants to confirm Friday 11 AM dental appointment.' If unclear, return an empty string.",
+        "question": "In one short sentence (under 15 words), why did the caller call? Write it for the owner, e.g. 'Wants to confirm Friday 11 AM dental appointment.' If unclear, return an empty string. Write it in English, even if the call was in Hindi.",
         "is_objective": False,
         "is_subjective": True,
         "subjective_type": "text",

@@ -14,23 +14,53 @@ from sqlalchemy.orm import sessionmaker
 from agent.bolna import Bolna, BolnaError
 from agent.config import build_agent_payload
 from agent.extractions import DISPOSITIONS
+from app.caller_vars import caller_vars, parse_window
 from app.config import Settings
 from app.contacts import ContactBook, normalize_number
 from app.db import KV, Call, SavedContact
 
 log = logging.getLogger("suno.telegram")
 
-HELP = """<b>Suno commands</b>
-/status – is everything connected
-/setup – create your Suno agent on Bolna
-/sync – push the latest prompt and settings to Bolna
-/vip +9198… Name – put this person through
-/contact +9198… Name – known, but takes a message
-/remove +9198… – forget a contact
-/contacts – list contacts
-/calls – last 5 calls
-/debug &lt;execution_id&gt; – latency per turn for one call
-/testcall [+9198…] – Suno calls you (or that number) so you can play a caller"""
+COMMANDS = [
+    ("status", "Check that everything is connected"),
+    ("calls", "Your last 5 calls"),
+    ("vip", "Always put this person through: /vip +91… Name"),
+    ("contact", "Known caller, takes a message: /contact +91… Name"),
+    ("block", "Never take this number: /block +91…"),
+    ("remove", "Forget a number: /remove +91…"),
+    ("contacts", "List saved contacts"),
+    ("quiet", "Quiet hours: /quiet 22:00-07:00 or /quiet off"),
+    ("testcall", "Suno calls you so you can play a caller"),
+    ("debug", "Latency per turn: /debug <execution_id>"),
+    ("setup", "Create your Suno agent on Bolna"),
+    ("sync", "Push the latest prompt and settings to Bolna"),
+    ("help", "What Suno can do"),
+]
+
+DESCRIPTION = (
+    "Suno is your AI call screener, built on Bolna. It answers the calls you decline or miss, "
+    "finds out who is calling and why, puts VIPs and emergencies through, and sends you a "
+    "one-line summary here. Telecallers and spam get screened out."
+)
+SHORT_DESCRIPTION = "Your AI call screener. Answers the calls you can't take."
+
+HELP = (
+    "<b>Suno</b> · your AI call screener\n\n"
+    "<b>Calls</b>\n/calls – last 5 calls\n/debug &lt;id&gt; – latency per turn\n/testcall – Suno rings you\n\n"
+    "<b>People</b>\n/vip +91… Name – always put through\n/contact +91… Name – takes a message\n"
+    "/block +91… – screen out\n/remove +91… · /contacts\n\n"
+    "<b>Rules</b>\n/quiet 22:00-07:00 – only emergencies get through\n/quiet off\n\n"
+    "<b>Setup</b>\n/status · /setup · /sync"
+)
+
+WELCOME = (
+    "👋 <b>Welcome to Suno</b>\n\n"
+    "I answer the calls you decline or miss, find out who's calling and why, and tell you here.\n\n"
+    "📞 <b>Put through</b>: VIPs and real emergencies\n"
+    "📩 <b>Message</b>: real calls that can wait\n"
+    "🚫 <b>Screened out</b>: sales, spam, robocalls\n\n"
+    "Start with /status, then /setup. Type /help any time."
+)
 
 e = html.escape
 
@@ -59,6 +89,10 @@ class TelegramCommands:
         with self.sessions() as s:
             s.merge(KV(key=key, value=value))
             s.commit()
+
+    def quiet_window(self) -> str:
+        stored = self._kv("quiet_hours")
+        return self.s.quiet_hours if stored == "" else ("" if stored == "off" else stored)
 
     def agent_name(self) -> str:
         return f"Suno for {self.s.owner_name}"
@@ -94,12 +128,14 @@ class TelegramCommands:
             return HELP
         cmd, args = parts[0].split("@")[0].lower(), parts[1:]
         handler = {
-            "/start": lambda a: HELP,
+            "/start": lambda a: WELCOME,
             "/help": lambda a: HELP,
             "/status": self.status,
             "/setup": self.setup,
             "/sync": self.sync,
             "/vip": lambda a: self.add_contact(a, vip=True),
+            "/block": lambda a: self.add_contact(a, vip=False, blocked=True),
+            "/quiet": self.quiet,
             "/contact": lambda a: self.add_contact(a, vip=False),
             "/remove": self.remove_contact,
             "/contacts": self.list_contacts,
@@ -138,6 +174,8 @@ class TelegramCommands:
         with self.sessions() as s:
             n_calls = s.scalar(select(func.count()).select_from(Call)) or 0
             n_saved = s.scalar(select(func.count()).select_from(SavedContact)) or 0
+        window = self.quiet_window()
+        lines.append(f"Quiet hours: {e(window)}" if window else "Quiet hours: off")
         lines.append(f"Calls logged: {n_calls} · Contacts: {n_saved + len(self.file_contacts)}")
         if self.s.database_url.startswith("sqlite"):
             lines.append(
@@ -171,42 +209,98 @@ class TelegramCommands:
         if not agent:
             return "No agent yet. Send /setup."
         bolna.update_agent(agent, self.payload())
-        return f"✅ Synced prompt and settings to <code>{e(agent)}</code>"
+        replaced = self._replace_dispositions(bolna, agent)
+        return f"✅ Synced prompt, settings and {replaced} extractions to <code>{e(agent)}</code>"
 
-    def add_contact(self, args: list[str], vip: bool) -> str:
+    def _replace_dispositions(self, bolna: Bolna, agent: str) -> int:
+        """Swap our extractions for the versions in the repo. Others on the agent are left alone."""
+        ours = {d["name"] for d in DISPOSITIONS}
+        data = bolna.list_dispositions(agent) or []
+        rows = data.get("data", data) if isinstance(data, dict) else data
+        for row in rows or []:
+            if row.get("name") in ours and row.get("id"):
+                bolna.delete_disposition(row["id"])
+        bolna.bulk_create_dispositions(agent, DISPOSITIONS)
+        return len(DISPOSITIONS)
+
+    def quiet(self, args: list[str]) -> str:
+        if not args:
+            window = self.quiet_window()
+            return (
+                f"🌙 Quiet hours: <b>{e(window)}</b> (India time)"
+                if window
+                else "Quiet hours are off. Set them with /quiet 22:00-07:00"
+            )
+        raw = "".join(args).lower()
+        if raw == "off":
+            self._set_kv("quiet_hours", "off")
+            return "☀️ Quiet hours off. VIPs get put through any time."
+        try:
+            parse_window(raw)
+        except ValueError:
+            return "Use 24-hour times, like /quiet 22:00-07:00"
+        self._set_kv("quiet_hours", raw)
+        return f"🌙 Quiet hours set: <b>{e(raw)}</b>. Only real emergencies get through then, even for VIPs."
+
+    def handle_callback(self, data: str) -> str:
+        """Buttons under a call summary: make the caller a VIP, or block them."""
+        action, _, execution_id = (data or "").partition(":")
+        with self.sessions() as s:
+            call = s.get(Call, execution_id)
+        if call is None or not call.from_number:
+            return "I can't find that call any more."
+        name = call.caller_name or "Caller"
+        if action == "vip":
+            self.add_contact([call.from_number, name], vip=True)
+            return f"⭐ {name} is now a VIP"
+        if action == "block":
+            self.add_contact([call.from_number, name], vip=False, blocked=True)
+            return f"🚫 Blocked {call.from_number}"
+        return "Unknown button"
+
+    def add_contact(self, args: list[str], vip: bool, blocked: bool = False) -> str:
         # Numbers are often typed with spaces ("+91 98000 00001"), so take every leading
         # token made of digits and phone punctuation as the number, and the rest as the name.
         i = 0
         while i < len(args) and args[i] and all(ch.isdigit() or ch in "+-()" for ch in args[i]):
             i += 1
         number, name = normalize_number("".join(args[:i])), " ".join(args[i:])[:100]
+        if blocked and not name:
+            name = "Blocked"
         if not args or not name:
             return f"Usage: /{'vip' if vip else 'contact'} +919800000001 Name"
         if len(number) < 8:
             return "That doesn't look like a phone number."
         with self.sessions() as s:
-            s.merge(SavedContact(number=number, name=name, relation="vip" if vip else "contact", vip=vip))
+            relation = "blocked" if blocked else ("vip" if vip else "contact")
+            s.merge(SavedContact(number=number, name=name, relation=relation, vip=vip))
             s.commit()
-        return f"{'⭐ VIP' if vip else '👤 Contact'} saved: {e(name)} {e(number)}"
+        label = "🚫 Blocked" if blocked else ("⭐ VIP" if vip else "👤 Contact")
+        return f"{label} saved: {e(name)} {e(number)}"
 
     def remove_contact(self, args: list[str]) -> str:
         if not args:
             return "Usage: /remove +919800000001"
-        number = normalize_number("".join(args))
+        raw = " ".join(args)
         with self.sessions() as s:
-            row = s.get(SavedContact, number)
+            if any(ch.isdigit() for ch in raw):
+                row = s.get(SavedContact, normalize_number(raw))
+            else:  # by name, e.g. /remove omkar
+                row = s.scalars(select(SavedContact).where(func.lower(SavedContact.name) == raw.lower())).first()
             if not row:
                 return "Not in your saved contacts."
+            removed = f"{row.name} {row.number}"
             s.delete(row)
             s.commit()
-        return f"Removed {e(number)}"
+        return f"Removed {e(removed)}"
 
     def list_contacts(self, _args: list[str]) -> str:
         with self.sessions() as s:
             rows = s.scalars(select(SavedContact).order_by(SavedContact.vip.desc(), SavedContact.name)).all()
         if not rows:
             return "No saved contacts yet. Add one with /vip +9198… Name"
-        return "\n".join(f"{'⭐' if r.vip else '👤'} {e(r.name)} {e(r.number)}" for r in rows)
+        icon = lambda r: "🚫" if r.relation == "blocked" else ("⭐" if r.vip else "👤")  # noqa: E731
+        return "\n".join(f"{icon(r)} {e(r.name)} {e(r.number)}" for r in rows)
 
     def calls(self, _args: list[str]) -> str:
         with self.sessions() as s:
@@ -242,11 +336,7 @@ class TelegramCommands:
         agent = self.agent_id(bolna)
         if not agent:
             return "No agent yet. Send /setup."
-        res = bolna.make_call(
-            agent,
-            to,
-            user_data={"caller_name": "", "relation": "unknown", "is_vip": "no", "greeting": "Hi there"},
-        )
+        res = bolna.make_call(agent, to, user_data=caller_vars(None, self.quiet_window()))
         ex = res.get("execution_id") or res.get("id") or ""
         return (
             f"📲 Calling {e(to)} now. Pretend to be a caller: a telecaller, a clinic bot, a recruiter.\n"

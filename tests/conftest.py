@@ -12,12 +12,19 @@ class FakeNotifier:
         self.sent: list[tuple[str, bool]] = []
         self.fail_times = fail_times
 
-    def send(self, text: str, silent: bool = False) -> bool:
+        self.buttons: list = []
+        self.callbacks: list[str] = []
+
+    def send(self, text: str, silent: bool = False, buttons=None) -> bool:
         if self.fail_times > 0:
             self.fail_times -= 1
             return False
         self.sent.append((text, silent))
+        self.buttons.append(buttons)
         return True
+
+    def answer_callback(self, callback_id: str, text: str) -> None:
+        self.callbacks.append(text)
 
 
 @pytest.fixture

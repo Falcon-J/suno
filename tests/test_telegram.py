@@ -28,6 +28,9 @@ class FakeBolna:
     def update_agent(self, agent_id, payload):
         self.updated.append(agent_id)
 
+    def list_dispositions(self, agent_id):
+        return []
+
     def make_call(self, agent_id, to, from_number=None, user_data=None):
         self.calls.append((agent_id, to, user_data))
         return {"execution_id": "ex-9"}
@@ -132,3 +135,72 @@ def test_trial_account_error_is_explained(tmp_path):
     _, _, cmds, _ = make(tmp_path, TrialBolna())
     cmds.handle("/setup")
     assert "verify your number" in cmds.handle("/testcall").lower()
+
+
+def test_quiet_hours_window():
+    from datetime import datetime
+
+    from app.caller_vars import TZ, caller_vars
+
+    night = datetime(2026, 12, 8, 23, 30, tzinfo=TZ)
+    day = datetime(2026, 12, 8, 15, 0, tzinfo=TZ)
+    assert caller_vars(None, "22:00-07:00", night)["quiet_hours"] == "yes"
+    assert caller_vars(None, "22:00-07:00", day)["quiet_hours"] == "no"
+    assert caller_vars(None, "13:00-17:00", day)["quiet_hours"] == "yes"
+    assert caller_vars(None, "garbage", night)["quiet_hours"] == "no"
+    assert caller_vars(None, "", night)["quiet_hours"] == "no"
+
+
+def test_quiet_command(tmp_path):
+    _, _, cmds, _ = make(tmp_path)
+    assert "off" in cmds.handle("/quiet")
+    assert "22:00-07:00" in cmds.handle("/quiet 22:00-07:00")
+    assert cmds.quiet_window() == "22:00-07:00"
+    assert "24-hour" in cmds.handle("/quiet late")
+    cmds.handle("/quiet off")
+    assert cmds.quiet_window() == ""
+
+
+def test_block_and_remove_by_name(tmp_path):
+    _, _, cmds, _ = make(tmp_path)
+    assert "Blocked saved" in cmds.handle("/block +91 14000 00001")
+    assert "🚫" in cmds.handle("/contacts")
+    cmds.handle("/vip +91 98000 00001 Omkar")
+    assert "Removed Omkar" in cmds.handle("/remove omkar")
+
+
+def test_sync_replaces_our_dispositions(tmp_path):
+    class B(FakeBolna):
+        deleted = []
+
+        def list_dispositions(self, agent_id):
+            return [{"id": "d1", "name": "caller_name"}, {"id": "d2", "name": "someone_elses"}]
+
+        def delete_disposition(self, did):
+            self.deleted.append(did)
+
+    bolna = B()
+    _, _, cmds, _ = make(tmp_path, bolna)
+    cmds.handle("/setup")
+    assert "7 extractions" in cmds.handle("/sync")
+    assert bolna.deleted == ["d1"]
+
+
+def test_summary_buttons_make_vip(tmp_path):
+    from tests.conftest import execution
+
+    settings, sessions, cmds, _ = make(tmp_path)
+    notifier = FakeNotifier()
+    from app.contacts import ContactBook
+
+    client = TestClient(create_app(settings, notifier, ContactBook([]), sessions, cmds))
+    client.post("/webhook?token=wt", json=execution())
+    (row,) = notifier.buttons[0]
+    assert [b["text"] for b in row] == ["▶️ Recording", "⭐ Make VIP", "🚫 Block"]
+
+    hdr = {"X-Telegram-Bot-Api-Secret-Token": settings.telegram_secret}
+    cb = {"callback_query": {"id": "c1", "from": {"id": 42}, "data": "vip:exec-1"}}
+    client.post("/telegram", json=cb, headers=hdr)
+    assert notifier.callbacks == ["⭐ Riya is now a VIP"]
+    r = client.get("/lookup", params={"contact_number": "+919900000044"}, headers={"Authorization": "Bearer lt"})
+    assert r.json()["is_vip"] == "yes"

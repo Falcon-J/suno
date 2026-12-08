@@ -15,12 +15,13 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.caller_vars import caller_vars
 from app.config import Settings, get_settings
 from app.contacts import Contact, ContactBook, normalize_number
 from app.db import Call, SavedContact, WebhookEvent, make_sessionmaker, utcnow
 from app.execution import TERMINAL_STATUSES, CallSummary, parse_execution
-from app.notify import Notifier, format_summary
-from app.telegram_bot import TelegramCommands
+from app.notify import Notifier, format_summary, summary_buttons
+from app.telegram_bot import COMMANDS, DESCRIPTION, SHORT_DESCRIPTION, TelegramCommands
 
 log = logging.getLogger("suno")
 
@@ -60,6 +61,7 @@ def create_app(
         if notifier.enabled and not settings.base_url.startswith("http://localhost"):
             try:
                 notifier.set_webhook(f"{settings.base_url}/telegram", settings.telegram_secret)
+                notifier.configure_bot(COMMANDS, DESCRIPTION, SHORT_DESCRIPTION)
             except Exception as err:  # never block startup on Telegram
                 log.warning("could not register Telegram webhook: %s", err)
         yield
@@ -104,19 +106,7 @@ def create_app(
             raise HTTPException(401, "bad token")
         c = find_contact(contact_number)
         log.info("lookup %s execution=%s known=%s", contact_number[-4:], execution_id, bool(c))
-        if c is None:
-            return {
-                "caller_name": "",
-                "relation": "unknown",
-                "is_vip": "no",
-                "greeting": "Hi there",
-            }
-        return {
-            "caller_name": c.name,
-            "relation": c.relation,
-            "is_vip": "yes" if c.vip else "no",
-            "greeting": f"Hi {c.name}",
-        }
+        return caller_vars(c, commands.quiet_window())
 
     # ---------- call end ----------
 
@@ -141,6 +131,7 @@ def create_app(
                 ok = notifier.send(
                     format_summary(summary, known.name if known else ""),
                     silent=summary.bucket == "ended",
+                    buttons=summary_buttons(summary),
                 )
             finally:
                 if not ok:  # release the claim so a later retry can send it
@@ -220,6 +211,13 @@ def create_app(
         if not settings.telegram_bot_token or not _token_ok(secret, settings.telegram_secret):
             raise HTTPException(401, "bad secret")
         update_ = await request.json()
+        cb = update_.get("callback_query")
+        if cb:  # a button under a call summary
+            if str((cb.get("from") or {}).get("id", "")) == str(settings.telegram_chat_id):
+                background.add_task(
+                    lambda: notifier.answer_callback(cb["id"], commands.handle_callback(cb.get("data", "")))
+                )
+            return {"ok": True}
         msg = update_.get("message") or update_.get("edited_message") or {}
         chat_id = str((msg.get("chat") or {}).get("id", ""))
         if chat_id != str(settings.telegram_chat_id):  # only the owner can control Suno

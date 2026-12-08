@@ -70,7 +70,7 @@ Three parts:
 
 ## Control it from Telegram
 
-No laptop needed after deploy. The app registers its own Telegram webhook on startup and only answers your chat ID.
+No laptop needed after deploy. On startup the app registers its own Telegram webhook, command menu and bot description, and it only answers your chat ID. Every call summary has buttons: **▶️ Recording**, **⭐ Make VIP** and **🚫 Block**.
 
 | Command | Does |
 |---|---|
@@ -79,7 +79,9 @@ No laptop needed after deploy. The app registers its own Telegram webhook on sta
 | `/sync` | Pushes the latest prompt and settings to Bolna |
 | `/vip +91 98… Name` | Saves a VIP: Suno puts them through |
 | `/contact +91 98… Name` | Saves a known contact: Suno takes a message |
-| `/remove +91 98…`, `/contacts` | Manage contacts |
+| `/block +91 98…` | Screen this number out every time |
+| `/remove +91 98…` or `/remove Name`, `/contacts` | Manage contacts |
+| `/quiet 22:00-07:00`, `/quiet off` | Quiet hours: only real emergencies get through, even for VIPs |
 | `/calls` | Last 5 calls with their execution IDs |
 | `/debug <execution_id>` | Per-turn latency report for one call |
 | `/testcall [number]` | Suno rings you so you can play a caller |
@@ -93,6 +95,7 @@ The interesting parts are the edges, not the happy path:
 - **Reply fast, work later.** The webhook commits and returns, then sends the summary in a background task, so Bolna never times out waiting on Telegram.
 - **The lookup has a hard latency budget.** Bolna falls back to no data if `/lookup` is slow, so it only reads an in-memory contact book, normalises Indian number formats (`98…`, `098…`, `+91 98…`), and returns explicit defaults for unknown callers instead of a 404, so the prompt never sees `NULL`.
 - **Security.** Bearer tokens on `/lookup` and `/calls` (constant-time compare), a secret token on the webhook URL, optional allowlist of Bolna's webhook IPs, HTML-escaping of everything a caller said before it goes to Telegram.
+- **Time rules are computed, not guessed.** `/lookup` returns `local_time` and `quiet_hours: yes/no` in India time, so the model never does clock arithmetic.
 - **Unclear calls become messages.** If extraction can't decide, the call is kept as a message: losing a real call is worse than one extra line.
 
 ## Evals
@@ -128,7 +131,7 @@ What happens when a Bolna outbound agent calls Suno? Both greet at once, the cal
 cp .env.example .env              # fill in your details
 cp contacts.example.yaml contacts.yaml
 pip install -r requirements-dev.txt
-pytest                            # 37 tests
+pytest                            # 43 tests
 uvicorn app.main:get_app --factory --reload
 ```
 
@@ -139,7 +142,9 @@ Then:
 3. Test in the Bolna dashboard with a browser call.
 4. Optional: buy a number (`python -m agent.setup_agent numbers`, then `link <phone_number_id>`), and set call forwarding on your SIM for busy and unanswered calls (`**67*<number>#` and `**61*<number>#` on most Indian carriers).
 
-**Cost:** building and demoing with browser calls fits in Bolna's $5 signup credit (about 6¢ a minute). A phone number is $5 a month; Indian numbers need KYC.
+**Choosing which calls Suno takes:** your phone still rings for every call. Pick up the ones you want; **decline or ignore the rest and Suno answers**. That's carrier call forwarding, set once: `**67*<Suno number>#` (busy or declined) and `**61*<Suno number>**15#` (unanswered after 15 s). For a focus block, `**21*<Suno number>#` forwards everything and `##21#` turns it off.
+
+**Cost:** everything runs on free tiers; see [docs/free-tier.md](docs/free-tier.md). Bolna's $5 signup credit covers about 80 minutes of calls. A phone number for real inbound calls is the only paid part ($5 a month; Indian numbers need KYC).
 
 ## Layout
 
@@ -149,5 +154,5 @@ app/        FastAPI: /lookup, /webhook, /calls, /telegram, storage, Telegram bot
 evals/      golden calls, simulator, LLM judge, scoreboard
 scripts/    debug_call (latency report), agent_to_agent (experiment)
 docs/       debugging guide, agent-to-agent write-up
-tests/      37 tests: lookup, webhook idempotency and ordering, parsing, config, evals, Telegram control
+tests/      43 tests: lookup, webhook idempotency and ordering, parsing, config, evals, Telegram control
 ```

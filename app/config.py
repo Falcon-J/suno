@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./suno.db"
     contacts_file: str = "contacts.yaml"
     webhook_ip_allowlist: str = ""
+    quiet_hours: str = ""  # default quiet window, e.g. "22:00-07:00"; /quiet in Telegram overrides it
 
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""

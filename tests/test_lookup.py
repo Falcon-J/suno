@@ -6,7 +6,14 @@ def test_known_vip_caller(client):
         "/lookup", params={"contact_number": "+919800000001", "agent_id": "a", "execution_id": "e"}, headers=AUTH
     )
     assert r.status_code == 200
-    assert r.json() == {"caller_name": "Aai", "relation": "mother", "is_vip": "yes", "greeting": "Hi Aai"}
+    body = r.json()
+    assert {k: body[k] for k in ("caller_name", "relation", "is_vip", "greeting")} == {
+        "caller_name": "Aai",
+        "relation": "mother",
+        "is_vip": "yes",
+        "greeting": "Hi Aai",
+    }
+    assert body["quiet_hours"] == "no" and body["local_time"]
 
 
 def test_number_formats_match(client):
@@ -18,7 +25,13 @@ def test_number_formats_match(client):
 def test_unknown_caller_gets_defaults_not_404(client):
     r = client.get("/lookup", params={"contact_number": "+911400000001"}, headers=AUTH)
     assert r.status_code == 200
-    assert r.json() == {"caller_name": "", "relation": "unknown", "is_vip": "no", "greeting": "Hi there"}
+    body = r.json()
+    assert (body["caller_name"], body["relation"], body["is_vip"], body["greeting"]) == (
+        "",
+        "unknown",
+        "no",
+        "Hi there",
+    )
 
 
 def test_lookup_requires_token(client):

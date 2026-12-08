@@ -12,7 +12,7 @@ def test_completed_call_is_stored_and_summarised_once(client, notifier):
     assert client.post(HOOK, json=execution()).json() == {"ok": True}
     assert len(notifier.sent) == 1
     text, silent = notifier.sent[0]
-    assert "Message · Riya, TalentHub" in text
+    assert "New message" in text and "Riya, TalentHub" in text
     assert "call back +919900000044" in text
     assert "urgency medium" in text
     assert silent is False
@@ -62,7 +62,7 @@ def test_transfer_marks_put_through(client, notifier):
     body = execution(id_="exec-2", transfer_call_data={"status": "completed", "to_number": "+919800000000"})
     body["telephony_data"]["from_number"] = "+919800000001"
     client.post(HOOK, json=body)
-    assert "Put through · Aai" in notifier.sent[0][0]
+    assert "Put through to you" in notifier.sent[0][0] and "Aai" in notifier.sent[0][0]
 
 
 def test_spam_is_sent_silently(client, notifier):
