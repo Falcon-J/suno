@@ -109,6 +109,7 @@ Building it on real calls also surfaced four platform gaps. The details are in [
 2. Lookup variables reach tool params only if the prompt mentions them, and nothing warns you.
 3. There's no way to push an event into a live call, so a human's tap waits for the next tool call.
 4. There's no "hold for an async answer" tool mode, so I built a 7-second long-poll with re-asks.
+5. Indian inbound numbers need business KYC (GST, COI or Udyam), so an individual can't get one. Until Bolna adds a consumer path, the demo uses `/testcall`. Everything after the first ring is the same agent, card and transfer.
 
 What Suno does about each one:
 

@@ -41,6 +41,8 @@ These came from real calls, found with `/executions/{id}/log`:
 3. **No way to push a signal into a live call.** The owner's "take it myself" tap can only be honoured when the agent next calls a tool. A mid-call event API (`POST /executions/{id}/event` that the LLM sees as a message) would make human-in-the-loop agents first-class.
 4. **Tool calls must answer within about 10 s.** That's fine, but a human decision takes longer. I used a 7 s long-poll, then "waiting", and the agent re-asks. A built-in "hold for async result" tool mode, with hold music or a filler line, would make this one setting.
 
+5. **Individuals can't get an Indian inbound number.** Indian numbers (Plivo, Vobiz) need business documents: GST, incorporation certificate or Udyam. A consumer template needs a path for individuals, such as a pooled forwarding number, WhatsApp Calling, or a partnership with a carrier. This is the biggest blocker for Suno as a product, and the biggest opportunity for Bolna, which already owns the telephony relationships.
+
 Suno already ships its side of 1 and 2: [`agent/lint.py`](../agent/lint.py) checks every tool variable before `/sync` pushes the agent, and in CI. That's the check I'd add to Bolna's save button.
 
 ## Engineering in this repo
