@@ -11,6 +11,12 @@ const STATUS = {
   timeout: "⌛ No answer, so Suno is taking a message",
 };
 
+// A sign-in link (/app/#token=…) signs this phone in once; the token never reaches the server's logs.
+const linkToken = new URLSearchParams(location.hash.slice(1)).get("token");
+if (linkToken) {
+  localStorage.setItem(TOKEN_KEY, linkToken);
+  history.replaceState(null, "", "/app/#live");
+}
 let token = localStorage.getItem(TOKEN_KEY) || "";
 let callsCache = [];
 let filter = "all";
@@ -132,7 +138,6 @@ async function loadLive() {
   for (const card of [...list.children]) if (!ids.has(card.dataset.id)) card.remove();
   for (const s of screens) renderScreen(list, s, data.timeout_s);
   $("#live-empty").hidden = screens.length > 0;
-  $("#alerts-hint").hidden = !("Notification" in window) || Notification.permission === "granted";
 }
 
 function renderScreen(list, s, timeout) {
@@ -216,8 +221,9 @@ function beep() {
 async function ring(s) {
   beep();
   if (navigator.vibrate) navigator.vibrate([300, 150, 300, 150, 300]);
-  if ("Notification" in window && Notification.permission === "granted") {
+  if ("Notification" in window && Notification.permission === "granted" && document.hidden) {
     const reg = await navigator.serviceWorker?.getRegistration("/app/");
+    if (reg && (await reg.pushManager?.getSubscription())) return; // the push already rang
     const opts = {
       body: s.about || s.number || "Suno is asking what to do",
       tag: "screen-" + s.id,
@@ -237,23 +243,92 @@ async function closeNotification(id) {
   (await reg.getNotifications({ tag: "screen-" + id })).forEach((n) => n.close());
 }
 
-async function enableAlerts() {
-  beep(); // unlocks audio on iOS and Android, which need a tap first
-  if (!("Notification" in window)) return toast("This browser can't show alerts. Add Suno to your home screen first.");
-  const p = await Notification.requestPermission();
-  toast(p === "granted" ? "Alerts are on" : "Alerts are blocked in your browser settings");
-  loadSetupAlerts();
-  $("#alerts-hint").hidden = p === "granted";
+function b64ToBytes(b64) {
+  const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+  const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
 }
 
-function loadSetupAlerts() {
-  const s = !("Notification" in window) ? "unsupported" : Notification.permission;
+function deviceLabel() {
+  const ua = navigator.userAgent;
+  const os = /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iPhone" : /Mac/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : "Device";
+  return os + " · " + new Date().toLocaleDateString();
+}
+
+async function pushSubscription() {
+  const reg = await navigator.serviceWorker?.getRegistration("/app/");
+  return reg && reg.pushManager ? reg.pushManager.getSubscription() : null;
+}
+
+async function enableAlerts() {
+  beep(); // unlocks audio on iOS and Android, which need a tap first
+  if (!("Notification" in window)) return toast("This browser can't show alerts. On iPhone, add Suno to your Home Screen first.");
+  const p = await Notification.requestPermission();
+  if (p !== "granted") {
+    loadSetupAlerts();
+    return toast("Alerts are blocked in your browser settings");
+  }
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    if (!reg.pushManager) throw new Error("no push");
+    const { public_key } = await api("/push/key");
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(public_key) });
+    const json = sub.toJSON();
+    await api("/push/subscribe", { method: "POST", body: { endpoint: json.endpoint, keys: json.keys, label: deviceLabel() } });
+    toast("Alerts are on, even when Suno is closed");
+  } catch (e) {
+    toast("Alerts work while Suno is open. Closed-app alerts aren't supported in this browser.");
+  }
+  loadSetupAlerts();
+  $("#alerts-hint").hidden = true;
+}
+
+async function disableAlerts() {
+  const sub = await pushSubscription();
+  if (sub) {
+    await api("/push/unsubscribe", { method: "POST", body: { endpoint: sub.endpoint } }).catch(() => {});
+    await sub.unsubscribe();
+  }
+  toast("Alerts are off on this phone");
+  loadSetupAlerts();
+}
+
+async function loadSetupAlerts() {
+  const perm = !("Notification" in window) ? "unsupported" : Notification.permission;
+  const sub = perm === "granted" ? await pushSubscription().catch(() => null) : null;
+  const state = sub ? "push" : perm;
   $("#alert-status").textContent = {
-    granted: "✅ Alerts are on for this device.",
+    push: "✅ This phone rings for calls, even when Suno is closed.",
+    granted: "Alerts only work while Suno is open. Tap below to get them when it's closed too.",
     denied: "Alerts are blocked. Allow notifications for this site in your browser settings.",
-    default: "Alerts are off.",
+    default: "Alerts are off. Turn them on so Suno can ring this phone when a call needs you.",
     unsupported: "This browser can't show alerts. On iPhone, add Suno to your Home Screen first.",
-  }[s];
+  }[state];
+  $("#alerts-on").hidden = state === "push";
+  $("#alerts-test").hidden = state !== "push";
+  $("#alerts-off").hidden = state !== "push";
+  $("#alerts-hint").hidden = state === "push";
+}
+
+async function testAlert() {
+  try {
+    const r = await api("/push/test", { method: "POST" });
+    toast(r.sent ? "Sent. It should ring in a few seconds." : "No phone got it. Turn alerts off and on again.");
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+async function copySignInLink() {
+  const link = location.origin + "/app/#token=" + encodeURIComponent(token);
+  try {
+    if (navigator.share) await navigator.share({ title: "Sign in to Suno", url: link });
+    else {
+      await navigator.clipboard.writeText(link);
+      toast("Link copied. Open it on your other phone. Anyone with it can use your Suno.");
+    }
+  } catch (_) {}
 }
 
 // ---------- calls ----------
@@ -424,7 +499,7 @@ async function loadSetup() {
     [s.agent_ready, "Bolna agent created", "Send /setup in Telegram, or run python -m agent.setup_agent create"],
     [!!s.suno_number, "Suno number saved", "Add your number above"],
     [s.owner_phone_set, "Your phone number set (for put-through)", "Set OWNER_PHONE on the server"],
-    [s.telegram, "Telegram connected (optional)", "Optional: set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID"],
+    [s.push_devices > 0, `Alerts on ${s.push_devices} phone${s.push_devices === 1 ? "" : "s"}`, "Turn on alerts above, so Suno can ring you"],
   ];
   $("#status").replaceChildren(...checks.map(([ok, yes, no]) => el("li", { text: (ok ? "✅ " : "⬜ ") + (ok ? yes : no) })));
 }
@@ -504,6 +579,9 @@ document.addEventListener("click", (ev) => {
   if (!a) return;
   const action = a.dataset.action;
   if (action === "enable-alerts") enableAlerts();
+  if (action === "disable-alerts") disableAlerts();
+  if (action === "test-alert") testAlert();
+  if (action === "share-link") copySignInLink();
   if (action === "back") history.length > 1 ? history.back() : (location.hash = "#calls");
   if (action === "logout") {
     localStorage.removeItem(TOKEN_KEY);
@@ -528,4 +606,7 @@ document.addEventListener("visibilitychange", () => !document.hidden && token &&
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/app/sw.js", { scope: "/app/" }).catch(() => {});
 
 route();
-if (token) startPolling();
+if (token) {
+  startPolling();
+  loadSetupAlerts();
+}

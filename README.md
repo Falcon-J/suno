@@ -143,18 +143,20 @@ What Suno does about each one:
 
 ## The web app
 
-Open `https://<your-server>/app/` on your phone and sign in with your `API_TOKEN`. Add it to your home screen and it works like an app. Telegram becomes optional.
+Open `https://<your-server>/app/#token=<API_TOKEN>` on your phone once. It signs you in, and the token stays on the phone. Add it to your home screen and tap **Turn on alerts** in Setup. **You don't need Telegram:** Suno rings your phone with a Web Push notification even when the app is closed.
 
 | Tab | Does |
 |---|---|
-| **Live** | A card for each call waiting on you, with a countdown and **Take it myself**, **Message** and **Decline**. It rings, vibrates and shows a notification. A tap here and a tap on Telegram share the same first-tap-wins logic, and **Take it myself instead** still works after a message. |
+| **Live** | A card for each call waiting on you, with a countdown and **Take it myself**, **Message** and **Decline**. A tap here and a tap on Telegram share the same first-tap-wins logic, and **Take it myself instead** still works after a message. |
 | **Calls** | The call log, filtered by Messages, Put through or Declined. Each call shows its summary, transcript and recording, plus Call back, Make VIP and Block buttons. |
 | **Contacts** | Add a VIP, contact or blocked number, or remove one. Contacts from `contacts.yaml` show as read-only. |
-| **Setup** | Your Suno number, plus the forwarding codes as tap-to-dial links. Also live screening on or off, quiet hours, alerts, a test call and a setup checklist. |
+| **Setup** | Your Suno number, plus the forwarding codes as tap-to-dial links. Also live screening on or off, quiet hours, phone alerts, a test call, a sign-in link for another phone, and a setup checklist. |
 
-It's plain HTML, CSS and JS in [`app/static/`](app/static), served by the same FastAPI app, so there's no build step and nothing else to deploy. The JSON API behind it is under `/api` and uses the same bearer token as `/calls`. A deployed server refuses `/api` until `API_TOKEN` is set.
+**Alerts:** a waiting call is a high-urgency push that lasts until the countdown ends. On Android it has **📞 Take it** and **📩 Message** buttons, so you can decide from the notification without opening the app. Message summaries arrive as normal pushes, and declined spam is logged without a buzz. On iPhone, Web Push works for apps added to the Home Screen (iOS 16.4 and later), without the buttons. The server creates its VAPID key on first use and keeps it in the database. Set `VAPID_PRIVATE_KEY` (a PEM) only if you want to manage it yourself.
 
-Alerts need the app open or in the background. A call that comes in while the app is fully closed still reaches Telegram if Telegram is set up. Web Push for a closed app is the next step.
+It's plain HTML, CSS and JS in [`app/static/`](app/static), served by the same FastAPI app, so there's no build step and nothing else to deploy. The JSON API behind it is under `/api` and uses the same bearer token as `/calls`. A deployed server refuses `/api` until `API_TOKEN` is set. A notification button proves who it is with the phone's own push subscription, so the service worker never holds the token.
+
+Telegram still works alongside the app if you set it up, and both can answer the same call.
 
 ## Control it from Telegram
 
@@ -232,7 +234,7 @@ What happens when a Bolna outbound agent calls Suno? Both greet at once, the cal
 cp .env.example .env              # fill in your details
 cp contacts.example.yaml contacts.yaml
 pip install -r requirements-dev.txt
-pytest                            # 79 tests
+pytest                            # 86 tests
 uvicorn app.main:get_app --factory --reload
 ```
 
@@ -258,5 +260,5 @@ app/        FastAPI: /lookup, /tools/ask_owner, /webhook, /calls, /telegram, /ap
 evals/      golden calls, simulator, LLM judge, scoreboard
 scripts/    debug_call (latency report), agent_to_agent (experiment)
 docs/       pitch, debugging guide, agent-to-agent write-up, free tier
-tests/      79 tests: lookup, live screening, webhook idempotency and ordering, parsing, config, evals, Telegram control, web app API
+tests/      86 tests: lookup, live screening, webhook idempotency and ordering, parsing, config, evals, Telegram control, web app API, web push
 ```

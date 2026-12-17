@@ -36,7 +36,7 @@
       <div class="big">🎧</div>
       <p><b>No one on the line.</b></p>
       <p class="muted">When Suno answers a call, it asks you here: take it, take a message, or decline.</p>
-      <p id="alerts-hint" class="muted" hidden><button class="link" data-action="enable-alerts">Turn on alerts</button> so you hear it ring.</p>
+      <p id="alerts-hint" class="muted" hidden><button class="link" data-action="enable-alerts">Turn on alerts</button> so Suno can ring you, even when it's closed.</p>
     </div>
   </section>
 
@@ -102,8 +102,12 @@
     <div class="card">
       <h2>Alerts on this phone</h2>
       <p id="alert-status" class="muted small"></p>
-      <button data-action="enable-alerts">Turn on alerts</button>
-      <p class="muted small">Keep Suno open (or installed to your home screen) so it can ring when a call needs you.</p>
+      <div class="btns">
+        <button id="alerts-on" class="primary" data-action="enable-alerts">Turn on alerts</button>
+        <button id="alerts-test" data-action="test-alert" hidden>Send a test alert</button>
+        <button id="alerts-off" data-action="disable-alerts" hidden>Turn off</button>
+      </div>
+      <p class="muted small">On Android, a call alert has <b>Take it</b> and <b>Message</b> buttons, so you can decide without opening Suno. On iPhone, add Suno to your Home Screen first (Share › Add to Home Screen).</p>
     </div>
 
     <div class="card">
@@ -118,7 +122,10 @@
     <div class="card">
       <h2>Status</h2>
       <ul id="status" class="checks"></ul>
-      <button class="link" data-action="logout">Sign out of this device</button>
+      <div class="btns">
+        <button class="link" data-action="share-link">Sign in on another phone</button>
+        <button class="link" data-action="logout">Sign out of this device</button>
+      </div>
     </div>
   </section>
 </main>

@@ -134,6 +134,7 @@ class Screener:
         poll_s: float = 0.5,
         tick_s: int = 5,
         sleep: Callable[[float], None] = time.sleep,
+        on_new: Callable[[Screen], int] | None = None,
     ):
         self.sessions = sessions
         self.send = send
@@ -143,6 +144,7 @@ class Screener:
         self.poll_s = poll_s
         self.tick_s = tick_s
         self.sleep = sleep
+        self.on_new = on_new or (lambda _row: 0)  # other alerts (web push); returns devices reached
 
     # ---------- the tool call ----------
 
@@ -228,7 +230,11 @@ class Screener:
                 s.rollback()
                 return s.scalars(select(Screen).where(Screen.call_key == key)).one().id
             message_id = self.send(render_card(row, int(self.timeout_s)), ask_buttons(row.id))
-            if message_id is None:  # Telegram is down: don't keep the caller waiting
+            try:
+                pushed = self.on_new(row)
+            except Exception:  # an alert channel failing must never break the call
+                pushed = 0
+            if message_id is None and not pushed:  # no way to reach the owner: don't keep the caller waiting
                 row.decision, row.decided_at = "timeout", utcnow()
             else:
                 row.message_id = message_id or None

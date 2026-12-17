@@ -24,6 +24,7 @@ from app.contacts import ContactBook
 from app.db import Call, WebhookEvent, make_sessionmaker, utcnow
 from app.execution import TERMINAL_STATUSES, CallSummary, parse_execution
 from app.notify import Notifier, format_summary, summary_buttons
+from app.push import Pusher
 from app.screening import Screener, screen_key
 from app.telegram_bot import COMMANDS, DESCRIPTION, SHORT_DESCRIPTION, TelegramCommands
 from app.web import mount_static, web_router
@@ -40,6 +41,11 @@ def _token_ok(given: str | None, expected: str) -> bool:
     return bool(given) and hmac.compare_digest(given, expected)
 
 
+def _push_subject(base_url: str) -> str:
+    """Push services want a way to reach whoever runs the server: the server's own https URL works."""
+    return base_url if base_url.startswith("https://") else "mailto:suno@example.com"
+
+
 def _bearer(authorization: str | None) -> str | None:
     if authorization and authorization.lower().startswith("bearer "):
         return authorization[7:].strip()
@@ -52,6 +58,7 @@ def create_app(
     contacts: ContactBook | None = None,
     sessions: sessionmaker | None = None,
     commands: TelegramCommands | None = None,
+    pusher: Pusher | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     notifier = notifier or Notifier(settings.telegram_bot_token, settings.telegram_chat_id)
@@ -59,12 +66,34 @@ def create_app(
     sessions = sessions or make_sessionmaker(settings.database_url)
 
     commands = commands or TelegramCommands(settings, sessions, contacts)
+    pusher = pusher or Pusher(
+        sessions,
+        private_pem=settings.vapid_private_key,
+        subject=settings.vapid_subject or _push_subject(settings.base_url),
+    )
+
+    def push_screen(row) -> int:
+        """Ring the owner's phones: a call is waiting for a decision."""
+        return pusher.notify(
+            {
+                "type": "screen",
+                "id": row.id,
+                "who": row.known_as or row.who or "Unknown caller",
+                "about": row.about,
+                "number": row.caller_number,
+                "vip": row.vip,
+                "timeout_s": settings.screen_timeout_s,
+            },
+            ttl=int(settings.screen_timeout_s),
+        )
+
     screener = Screener(
         sessions,
         send=lambda text, buttons: notifier.send_message(text, buttons=buttons),
         edit=notifier.edit_message,
         wait_s=settings.screen_wait_s,
         timeout_s=settings.screen_timeout_s,
+        on_new=push_screen,
     )
 
     @asynccontextmanager
@@ -191,6 +220,26 @@ def create_app(
                 if not ok:  # release the claim so a later retry can send it
                     call.notified_at = None
                     s.commit()
+        if ok:
+            _push_summary(summary, known.name if known else "")
+
+    def _push_summary(summary: CallSummary, known_name: str) -> None:
+        if summary.bucket == "ended":  # declined spam: logged in the app, no buzz
+            return
+        who = known_name or summary.caller_name or summary.from_number or "Unknown caller"
+        if summary.caller_org and not known_name:
+            who += f", {summary.caller_org}"
+        title = {"put_through": "📞 Put through", "message": "📩 New message"}.get(summary.bucket, "📞 Call")
+        pusher.notify(
+            {
+                "type": "summary",
+                "execution_id": summary.execution_id,
+                "title": f"{title}: {who}",
+                "body": summary.reason or "No reason given",
+            },
+            ttl=24 * 3600,
+            urgency="normal",
+        )
 
     @app.post("/webhook")
     async def webhook(
@@ -296,7 +345,7 @@ def create_app(
 
     # ---------- web app (/app) and its API (/api) ----------
 
-    app.include_router(web_router(settings, sessions, commands, screener))
+    app.include_router(web_router(settings, sessions, commands, screener, pusher))
     mount_static(app)
 
     # ---------- read API ----------

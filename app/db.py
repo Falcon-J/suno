@@ -90,6 +90,18 @@ class Screen(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class PushSub(Base):
+    """A phone that turned on alerts in the web app (a Web Push subscription)."""
+
+    __tablename__ = "push_subs"
+
+    endpoint: Mapped[str] = mapped_column(String(1024), primary_key=True)
+    p256dh: Mapped[str] = mapped_column(String(256))
+    auth: Mapped[str] = mapped_column(String(64))
+    label: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class KV(Base):
     """Small runtime settings, e.g. the Bolna agent id created from Telegram."""
 

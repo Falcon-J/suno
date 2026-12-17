@@ -1,6 +1,6 @@
 // Suno service worker: makes the app installable, opens instantly, and focuses it from a call alert.
 // It never caches /api: live calls and the call log are always fresh.
-const CACHE = "suno-shell-v1";
+const CACHE = "suno-shell-v2";
 const SHELL = [
   "/app/",
   "/app/static/app.css",
@@ -39,9 +39,66 @@ self.addEventListener("fetch", (e) => {
   );
 });
 
+// ---------- push: Suno rings your phone even when the app is closed ----------
+
+self.addEventListener("push", (e) => {
+  let msg = {};
+  try {
+    msg = e.data ? e.data.json() : {};
+  } catch (_) {}
+  let title, opts;
+  if (msg.type === "screen") {
+    title = "🔔 " + (msg.who || "Someone is calling") + (msg.vip ? " ⭐" : "");
+    opts = {
+      body: (msg.about ? msg.about + "\n" : "") + "Suno takes a message in " + (msg.timeout_s || 25) + "s",
+      tag: "screen-" + msg.id,
+      renotify: true,
+      requireInteraction: true,
+      vibrate: [400, 150, 400, 150, 400, 150, 400],
+      actions: [
+        { action: "put_through", title: "📞 Take it" },
+        { action: "message", title: "📩 Message" },
+      ],
+      data: { screen_id: msg.id, url: "/app/#live" },
+    };
+  } else if (msg.type === "summary") {
+    title = msg.title || "📩 New message";
+    opts = { body: msg.body || "", tag: "call-" + msg.execution_id, data: { url: "/app/#call/" + encodeURIComponent(msg.execution_id || "") } };
+  } else {
+    title = msg.title || "Suno";
+    opts = { body: msg.body || "", data: { url: "/app/#live" } };
+  }
+  opts.icon = "/app/static/icon-192.png";
+  opts.badge = "/app/static/icon-192.png";
+  e.waitUntil(self.registration.showNotification(title, opts));
+});
+
+async function decideFromNotification(screenId, decision) {
+  const sub = await self.registration.pushManager.getSubscription();
+  if (!sub) return false;
+  const res = await fetch("/push/decide", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ endpoint: sub.endpoint, screen_id: screenId, decision }),
+  });
+  const out = await res.json().catch(() => ({}));
+  await self.registration.showNotification("Suno", {
+    body: res.ok ? out.toast : "Couldn't reach Suno. Open the app to decide.",
+    tag: "screen-" + screenId,
+    icon: "/app/static/icon-192.png",
+    silent: true,
+  });
+  return res.ok;
+}
+
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
-  const target = (e.notification.data && e.notification.data.url) || "/app/#live";
+  const data = e.notification.data || {};
+  if ((e.action === "put_through" || e.action === "message") && data.screen_id) {
+    e.waitUntil(decideFromNotification(data.screen_id, e.action));
+    return;
+  }
+  const target = data.url || "/app/#live";
   e.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((wins) => {
       for (const w of wins) {
