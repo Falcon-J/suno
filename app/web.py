@@ -27,6 +27,7 @@ from app.caller_vars import parse_window
 from app.config import Settings
 from app.contacts import normalize_number
 from app.db import Call, SavedContact, Screen, utcnow
+from app.push import Pusher
 from app.screening import Screener, _aware
 from app.telegram_bot import TelegramCommands
 
@@ -76,7 +77,30 @@ class TestCallIn(BaseModel):
     number: str = ""
 
 
-def web_router(settings: Settings, sessions: sessionmaker, commands: TelegramCommands, screener: Screener) -> APIRouter:
+class PushKeys(BaseModel):
+    p256dh: str
+    auth: str
+
+
+class PushSubIn(BaseModel):
+    endpoint: str
+    keys: PushKeys
+    label: str = ""
+
+
+class PushEndpoint(BaseModel):
+    endpoint: str
+
+
+class PushDecision(BaseModel):
+    endpoint: str
+    screen_id: int
+    decision: str
+
+
+def web_router(
+    settings: Settings, sessions: sessionmaker, commands: TelegramCommands, screener: Screener, pusher: Pusher
+) -> APIRouter:
     router = APIRouter()
 
     def auth(authorization: Annotated[str | None, Header()] = None) -> None:
@@ -237,6 +261,7 @@ def web_router(settings: Settings, sessions: sessionmaker, commands: TelegramCom
             "telegram": bool(settings.telegram_bot_token and settings.telegram_chat_id),
             "agent_ready": bool(commands.agent_id()),
             "owner_phone_set": bool(settings.owner_phone),
+            "push_devices": pusher.count(),
         }
 
     @api.get("/settings")
@@ -272,7 +297,48 @@ def web_router(settings: Settings, sessions: sessionmaker, commands: TelegramCom
             raise HTTPException(502, f"Bolna: {err}") from None
         return {"message": plain(msg)}
 
+    # ---------- phone alerts (web push) ----------
+
+    def valid_push_endpoint(endpoint: str) -> bool:
+        return endpoint.startswith("https://") and len(endpoint) <= 1024
+
+    @api.get("/push/key")
+    def push_key() -> dict[str, Any]:
+        return {"public_key": pusher.public_key(), "devices": pusher.count()}
+
+    @api.post("/push/subscribe")
+    def push_subscribe(body: PushSubIn) -> dict[str, Any]:
+        if not valid_push_endpoint(body.endpoint):
+            raise HTTPException(422, "bad push endpoint")
+        pusher.subscribe(body.endpoint, body.keys.p256dh, body.keys.auth, body.label)
+        return {"ok": True, "devices": pusher.count()}
+
+    @api.post("/push/unsubscribe")
+    def push_unsubscribe(body: PushEndpoint) -> dict[str, Any]:
+        pusher.unsubscribe(body.endpoint)
+        return {"ok": True, "devices": pusher.count()}
+
+    @api.post("/push/test")
+    async def push_test() -> dict[str, Any]:
+        sent = await run_in_threadpool(
+            pusher.notify,
+            {"type": "test", "title": "🔔 Suno alerts work", "body": "This is how a call will reach you."},
+        )
+        return {"sent": sent}
+
     router.include_router(api)
+
+    @router.post("/push/decide")
+    async def push_decide(body: PushDecision) -> dict[str, str]:
+        """A button on a call notification. The service worker has no API token, so the device's own
+        push subscription (an unguessable URL only this server and that phone know) proves who it is."""
+        code = CODES.get(body.decision)
+        if not code:
+            raise HTTPException(422, "bad decision")
+        if not (valid_push_endpoint(body.endpoint) and pusher.is_subscribed(body.endpoint)):
+            raise HTTPException(401, "unknown device")
+        toast = await run_in_threadpool(screener.decide, body.screen_id, code)
+        return {"toast": toast}
 
     # ---------- the app itself ----------
 

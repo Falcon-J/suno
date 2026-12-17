@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     screen_wait_s: float = 7.0
     screen_timeout_s: float = 25.0
 
+    # Web Push for the web app. Optional: without a key, Suno makes one on first use and keeps it in the database.
+    vapid_private_key: str = ""  # PEM
+    vapid_subject: str = ""  # mailto: or https: contact for push services; defaults to the server URL
+
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
 
