@@ -42,5 +42,8 @@ class ContactBook:
     def find(self, number: str) -> Contact | None:
         return self._by_number.get(normalize_number(number))
 
+    def all(self) -> list[Contact]:
+        return list(self._by_number.values())
+
     def __len__(self) -> int:
         return len(self._by_number)
