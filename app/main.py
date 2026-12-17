@@ -26,6 +26,7 @@ from app.execution import TERMINAL_STATUSES, CallSummary, parse_execution
 from app.notify import Notifier, format_summary, summary_buttons
 from app.screening import Screener, screen_key
 from app.telegram_bot import COMMANDS, DESCRIPTION, SHORT_DESCRIPTION, TelegramCommands
+from app.web import mount_static, web_router
 
 log = logging.getLogger("suno")
 
@@ -292,6 +293,11 @@ def create_app(
             return {"ok": True}
         background.add_task(_run_command, msg.get("text") or "")
         return {"ok": True}
+
+    # ---------- web app (/app) and its API (/api) ----------
+
+    app.include_router(web_router(settings, sessions, commands, screener))
+    mount_static(app)
 
     # ---------- read API ----------
 
