@@ -29,6 +29,18 @@
     </form>
   </section>
 
+  <!-- leads (broker pilot): one card per call, after the call ends -->
+  <section id="leads" class="view" hidden>
+    <p id="no-card" class="muted small" hidden></p>
+    <div id="lead-list" aria-live="polite"></div>
+    <div id="leads-empty" class="empty" hidden>
+      <div class="big">📇</div>
+      <p><b>Abhi koi lead nahi.</b></p>
+      <p class="muted">Jab Suno aapki missed call uthayega, call khatam hote hi lead ka card yahan aayega.</p>
+      <p class="muted"><button class="link" data-action="enable-alerts">Turn on alerts</button> so the card rings this phone.</p>
+    </div>
+  </section>
+
   <!-- live -->
   <section id="live" class="view" hidden>
     <div id="live-list" aria-live="polite"></div>
@@ -87,7 +99,7 @@
       <div id="fwd"></div>
     </div>
 
-    <div class="card">
+    <div class="card" id="screening-card">
       <h2>Screening</h2>
       <label class="toggle"><input type="checkbox" id="screening"> <span>Ask me before Suno decides</span></label>
       <p class="muted small">Off: Suno decides alone using your VIP list.</p>
@@ -131,6 +143,7 @@
 </main>
 
 <nav class="tabs" id="tabs" hidden>
+  <a href="#leads" data-tab="leads" hidden><span>📇</span>Leads<b id="leads-badge" class="badge" hidden></b></a>
   <a href="#live" data-tab="live"><span>🔔</span>Live<b id="live-badge" class="badge" hidden></b></a>
   <a href="#calls" data-tab="calls"><span>📞</span>Calls</a>
   <a href="#contacts" data-tab="contacts"><span>👥</span>Contacts</a>
@@ -155,6 +168,19 @@
         <button data-d="decline">🚫 Decline</button>
       </div>
     </div>
+  </article>
+</template>
+
+<template id="t-lead">
+  <article class="card lead">
+    <h2 class="lead-title"></h2>
+    <p class="lead-lines"></p>
+    <p class="lead-status"></p>
+    <div class="row2">
+      <button data-a="cb">📞 Called back</button>
+      <button data-a="nl">🚫 Not a lead</button>
+    </div>
+    <p class="lead-hint muted small" hidden></p>
   </article>
 </template>
 

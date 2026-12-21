@@ -158,6 +158,28 @@ It's plain HTML, CSS and JS in [`app/static/`](app/static), served by the same F
 
 Telegram still works alongside the app if you set it up, and both can answer the same call.
 
+## Broker pilot: the lead card
+
+Set `AGENT_MODE=broker` for the 18 Dec 2026 pilot (Hinglish only, female voice, brokers first). The agent takes a lead in about a minute ([`agent/prompt_broker.md`](agent/prompt_broker.md)) and ends the call. When the call is over, Bolna's webhook (`POST /webhooks/bolna`, or the old `/webhook`) turns six `Lead` extractions into a card in the app's **Leads** tab and pushes it to the phone:
+
+```
+📞 Naya lead: Rakesh Sharma, Buy, Whitefield
+Naam: Rakesh Sharma
+Requirement: Buy
+Area: Whitefield
+Budget: 80 lakh - 1 crore
+Call back: aaj shaam 7 baje ke baad
+Number: +91 98765 43210
+[📞 Called back]  [🚫 Not a lead]
+```
+
+- Only `completed` makes a card, once per execution id, however often Bolna retries.
+- Spam, no conversation, a zero-length call or `no-answer`/`busy`/`failed` make no card; they are logged and counted at the top of the Leads tab.
+- A failed extraction still sends a card with the number and a dash in every field.
+- Called back and Not a lead work in the app and on the Android notification. Nothing goes to Telegram in this mode.
+
+Agent: `python -m agent.setup_agent update` pushes the broker prompt and call limits and keeps the voice the agent already has. `python -m agent.setup_agent lead-extractions` attaches the six extractions. Logic is in [`app/leads.py`](app/leads.py), tests in [`tests/test_leads.py`](tests/test_leads.py).
+
 ## Control it from Telegram
 
 No laptop needed after deploy. On startup the app registers its own Telegram webhook, command menu and bot description, and it only answers your chat ID. Every call summary has buttons: **▶️ Recording**, **⭐ Make VIP** and **🚫 Block**.

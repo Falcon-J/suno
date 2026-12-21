@@ -3,6 +3,7 @@
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const TOKEN_KEY = "suno.token";
+const MODE_KEY = "suno.mode"; // "broker" (lead cards) or "screener" (live screening), from /api/settings
 const ICON = { put_through: "📞", message: "📩", ended: "🚫" };
 const STATUS = {
   put_through: "📞 Putting them through to you",
@@ -15,9 +16,12 @@ const STATUS = {
 const linkToken = new URLSearchParams(location.hash.slice(1)).get("token");
 if (linkToken) {
   localStorage.setItem(TOKEN_KEY, linkToken);
-  history.replaceState(null, "", "/app/#live");
+  history.replaceState(null, "", "/app/");
 }
 let token = localStorage.getItem(TOKEN_KEY) || "";
+let mode = localStorage.getItem(MODE_KEY) || "screener";
+const seenLeads = new Set();
+let firstLeadsLoad = true;
 let callsCache = [];
 let filter = "all";
 let livePoll = null;
@@ -78,15 +82,24 @@ function mmss(s) {
 
 // ---------- routing ----------
 
-const TABS = ["live", "calls", "contacts", "setup"];
+const TABS = ["leads", "live", "calls", "contacts", "setup"];
+const home = () => (mode === "broker" ? "leads" : "live");
+
+function applyMode(m) {
+  mode = m === "broker" ? "broker" : "screener";
+  localStorage.setItem(MODE_KEY, mode);
+  // The broker pilot has no live screening, and the screener has no lead cards.
+  $('#tabs a[data-tab="leads"]').hidden = mode !== "broker";
+  $('#tabs a[data-tab="live"]').hidden = mode === "broker";
+}
 
 function route() {
   if (!token) return showLogin();
-  const hash = location.hash.slice(1) || "live";
+  const hash = location.hash.slice(1) || home();
   const [view, arg] = hash.split("/");
   document.querySelectorAll(".view").forEach((v) => (v.hidden = true));
   $("#tabs").hidden = false;
-  const tab = view === "call" ? "calls" : TABS.includes(view) ? view : "live";
+  const tab = view === "call" ? "calls" : TABS.includes(view) ? view : home();
   document.querySelectorAll("#tabs a").forEach((a) => {
     if (a.dataset.tab === tab) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
@@ -97,7 +110,7 @@ function route() {
     loadCall(decodeURIComponent(arg));
   } else {
     $("#" + tab).hidden = false;
-    ({ live: loadLive, calls: loadCalls, contacts: loadContacts, setup: loadSetup })[tab]();
+    ({ leads: loadLeads, live: loadLive, calls: loadCalls, contacts: loadContacts, setup: loadSetup })[tab]();
   }
 }
 
@@ -106,6 +119,96 @@ function showLogin(err = "") {
   $("#tabs").hidden = true;
   $("#login").hidden = false;
   $("#login-err").textContent = err;
+}
+
+// ---------- leads (broker pilot) ----------
+
+const LEAD_STATUS = { called_back: "✅ Called back", not_a_lead: "🚫 Not a lead" };
+
+async function loadLeads() {
+  let data;
+  try {
+    data = await api("/leads");
+  } catch (e) {
+    if (e.message !== "unauthorized") $("#conn").hidden = false;
+    return;
+  }
+  const open = data.leads.filter((l) => !l.status);
+  for (const l of data.leads) {
+    if (!seenLeads.has(l.id)) {
+      seenLeads.add(l.id);
+      if (!firstLeadsLoad && !l.status) ringLead(l);
+    }
+  }
+  firstLeadsLoad = false;
+  const badge = $("#leads-badge");
+  badge.hidden = open.length === 0;
+  badge.textContent = open.length;
+
+  if ($("#leads").hidden) return;
+  const list = $("#lead-list");
+  const ids = new Set(data.leads.map((l) => l.id));
+  for (const card of [...list.children]) if (!ids.has(card.dataset.id)) card.remove();
+  for (const l of [...data.leads].reverse()) renderLead(list, l);
+  // The line under the buttons is shown once, under the newest card.
+  list.querySelectorAll(".lead-hint").forEach((p, i) => {
+    p.hidden = i !== 0;
+    p.textContent = data.hint;
+  });
+  $("#leads-empty").hidden = data.leads.length > 0;
+  const skipped = Object.entries(data.no_card_24h || {}).map(([k, n]) => `${n} ${k}`);
+  $("#no-card").hidden = !skipped.length;
+  $("#no-card").textContent = skipped.length ? "Last 24 hours, no card: " + skipped.join(", ") : "";
+}
+
+function renderLead(list, l) {
+  let card = list.querySelector(`[data-id="${CSS.escape(l.id)}"]`);
+  if (!card) {
+    card = $("#t-lead").content.firstElementChild.cloneNode(true);
+    card.dataset.id = l.id;
+    card.querySelectorAll("[data-a]").forEach((b) => b.addEventListener("click", () => markLead(l.id, b.dataset.a, card)));
+    list.prepend(card);
+  }
+  $(".lead-title", card).textContent = l.title;
+  // The number line is a tap-to-dial link; everything else is plain text.
+  const lines = $(".lead-lines", card);
+  lines.replaceChildren();
+  l.lines.forEach((line, i) => {
+    if (i) lines.append("\n");
+    if (line.startsWith("Number: ") && l.number) {
+      lines.append("Number: ", el("a", { href: "tel:" + l.number, text: line.slice(8) }));
+    } else lines.append(line);
+  });
+  $(".lead-status", card).textContent = LEAD_STATUS[l.status] || "";
+  card.classList.toggle("marked", !!l.status);
+  $('[data-a="cb"]', card).classList.toggle("on", l.status === "called_back");
+  $('[data-a="nl"]', card).classList.toggle("on", l.status === "not_a_lead");
+}
+
+async function markLead(id, action, card) {
+  card.querySelectorAll("button").forEach((b) => (b.disabled = true));
+  try {
+    const l = await api(`/leads/${encodeURIComponent(id)}/${action}`, { method: "POST" });
+    renderLead($("#lead-list"), l);
+    toast(LEAD_STATUS[l.status]);
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    card.querySelectorAll("button").forEach((b) => (b.disabled = false));
+    const reg = await navigator.serviceWorker?.getRegistration("/app/");
+    if (reg) (await reg.getNotifications({ tag: "lead-" + id })).forEach((n) => n.close());
+  }
+}
+
+async function ringLead(l) {
+  if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
+  if ("Notification" in window && Notification.permission === "granted" && document.hidden) {
+    const reg = await navigator.serviceWorker?.getRegistration("/app/");
+    if (reg && (await reg.pushManager?.getSubscription())) return; // the push already rang
+    const opts = { body: l.lines.join("\n"), tag: "lead-" + l.id, icon: "/app/static/icon-192.png", data: { url: "/app/#leads" } };
+    if (reg) reg.showNotification(l.title, opts);
+    else new Notification(l.title, opts);
+  }
 }
 
 // ---------- live ----------
@@ -480,6 +583,8 @@ async function loadSetup() {
   } catch (e) {
     return toast(e.message);
   }
+  applyMode(s.mode);
+  $("#screening-card").hidden = mode === "broker"; // the pilot takes details, it doesn't screen live
   $("#screening").checked = s.screening === "on";
   $("#quiet").value = s.quiet_hours;
   $("#num").value = s.suno_number;
@@ -498,9 +603,9 @@ async function loadSetup() {
   const checks = [
     [s.agent_ready, "Bolna agent created", "Send /setup in Telegram, or run python -m agent.setup_agent create"],
     [!!s.suno_number, "Suno number saved", "Add your number above"],
-    [s.owner_phone_set, "Your phone number set (for put-through)", "Set OWNER_PHONE on the server"],
+    mode === "broker" ? null : [s.owner_phone_set, "Your phone number set (for put-through)", "Set OWNER_PHONE on the server"],
     [s.push_devices > 0, `Alerts on ${s.push_devices} phone${s.push_devices === 1 ? "" : "s"}`, "Turn on alerts above, so Suno can ring you"],
-  ];
+  ].filter(Boolean);
   $("#status").replaceChildren(...checks.map(([ok, yes, no]) => el("li", { text: (ok ? "✅ " : "⬜ ") + (ok ? yes : no) })));
 }
 
@@ -527,7 +632,8 @@ $("#login-form").addEventListener("submit", async (ev) => {
   }
   localStorage.setItem(TOKEN_KEY, token);
   $("#token").value = "";
-  location.hash = "#live";
+  await syncMode();
+  location.hash = "#" + home();
   route();
   startPolling();
 });
@@ -595,18 +701,32 @@ window.addEventListener("hashchange", route);
 function startPolling() {
   clearTimeout(livePoll);
   const tick = async () => {
-    if (token) await loadLive();
+    if (token) await (mode === "broker" ? loadLeads() : loadLive());
     // Fast while you're looking, slower in the background (browsers throttle it anyway).
-    livePoll = setTimeout(tick, document.hidden ? 4000 : 1500);
+    // Lead cards come after the call, so they don't need the live screen's pace.
+    const fast = mode === "broker" ? 5000 : 1500;
+    livePoll = setTimeout(tick, document.hidden ? Math.max(fast, 4000) : fast);
   };
   tick();
+}
+
+async function syncMode() {
+  try {
+    applyMode((await api("/settings")).mode);
+  } catch (_) {}
 }
 document.addEventListener("visibilitychange", () => !document.hidden && token && startPolling());
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/app/sw.js", { scope: "/app/" }).catch(() => {});
 
+applyMode(mode);
 route();
 if (token) {
-  startPolling();
+  // The server decides the mode; re-route once if this device had it wrong.
+  const before = mode;
+  syncMode().then(() => {
+    if (mode !== before && !location.hash.slice(1)) route();
+    startPolling();
+  });
   loadSetupAlerts();
 }

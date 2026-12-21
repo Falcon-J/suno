@@ -100,7 +100,7 @@ audio { width: 100%; margin: .6rem 0; }
 .btns { display: flex; gap: .5rem; flex-wrap: wrap; }
 .back { margin-bottom: .6rem; }
 
-.tabs { position: fixed; bottom: 0; left: 0; right: 0; display: grid; grid-template-columns: repeat(4, 1fr);
+.tabs { position: fixed; bottom: 0; left: 0; right: 0; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
         background: var(--card); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); z-index: 3; }
 .tabs a { position: relative; display: flex; flex-direction: column; align-items: center; padding: .5rem 0 .55rem; font-size: .75rem;
           color: var(--muted); text-decoration: none; }
@@ -111,5 +111,16 @@ audio { width: 100%; margin: .6rem 0; }
 
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(84px + env(safe-area-inset-bottom));
          background: var(--fg); color: var(--bg); padding: .6rem 1rem; border-radius: 10px; z-index: 5; max-width: 90vw; }
+
+/* lead card */
+.lead { border-left: 4px solid var(--brand); }
+.lead.marked { border-left-color: var(--line); }
+.lead-title { font-size: 1.15rem; }
+.lead-lines { white-space: pre-line; margin: .4rem 0 .7rem; }
+.lead-lines a { color: var(--brand); font-weight: 600; }
+.lead-status { font-weight: 600; min-height: 0; }
+.lead-status:empty { display: none; }
+.lead button.on { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 15%, transparent); font-weight: 600; }
+.lead-hint { margin-top: .6rem; }
 
 @media (prefers-reduced-motion: reduce) { .timer .bar { transition: none; } }
