@@ -2,6 +2,10 @@
 
 - GET  /lookup   at call start, with the caller's number, so the agent knows who is calling.
 - POST /webhook  on every status change of a call; on `completed` we store it and send a summary.
+                 (Also served at /webhooks/bolna, the path in the broker pilot brief.)
+
+With AGENT_MODE=broker, a completed call becomes a lead card in the Suno app instead of a Telegram
+summary: see app/leads.py.
 """
 
 import hmac
@@ -21,8 +25,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.caller_vars import caller_vars
 from app.config import Settings, get_settings
 from app.contacts import ContactBook
-from app.db import Call, WebhookEvent, make_sessionmaker, utcnow
+from app.db import Call, Lead, WebhookEvent, make_sessionmaker, utcnow
 from app.execution import TERMINAL_STATUSES, CallSummary, parse_execution
+from app.leads import LeadCard, card_lines, parse_lead
 from app.notify import Notifier, format_summary, summary_buttons
 from app.push import Pusher
 from app.screening import Screener, screen_key
@@ -99,7 +104,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         # Point the Telegram bot at this deployment, so commands work without any manual setup.
-        if notifier.enabled and not settings.base_url.startswith("http://localhost"):
+        if notifier.enabled and not settings.broker_mode and not settings.base_url.startswith("http://localhost"):
             try:
                 notifier.set_webhook(f"{settings.base_url}/telegram", settings.telegram_secret)
                 notifier.configure_bot(COMMANDS, DESCRIPTION, SHORT_DESCRIPTION)
@@ -241,7 +246,61 @@ def create_app(
             urgency="normal",
         )
 
+    # ---------- call end, broker pilot: the lead card ----------
+
+    def _store_lead(s: Session, payload: dict[str, Any]) -> None:
+        """Write the card (or the no-card row) once. A retried delivery finds the row and leaves it."""
+        card = parse_lead(payload)
+        if not card.execution_id or s.get(Lead, card.execution_id) is not None:
+            return
+        s.add(
+            Lead(
+                execution_id=card.execution_id,
+                outcome=card.outcome,
+                number=card.number,
+                name=card.name,
+                requirement=card.requirement,
+                area=card.area,
+                budget=card.budget,
+                callback_time=card.callback_time,
+            )
+        )
+
+    def _push_lead(execution_id: str) -> None:
+        """Ring the broker's phones with the card, at most once per call."""
+        with sessions() as s:
+            now = utcnow()
+            claimed = s.execute(
+                update(Lead)
+                .where(Lead.execution_id == execution_id)
+                .where(Lead.outcome == "Lead")
+                .where((Lead.pushed_at.is_(None)) | (Lead.pushed_at < now - STALE_CLAIM))
+                .values(pushed_at=now)
+            ).rowcount
+            s.commit()
+            if not claimed:
+                return
+            lines = card_lines(LeadCard.from_row(s.get(Lead, execution_id)))
+        sent = 0
+        try:
+            sent = pusher.notify(
+                {"type": "lead", "id": execution_id, "title": lines[0], "body": "\n".join(lines[1:])},
+                ttl=24 * 3600,
+            )
+        finally:
+            if not sent and pusher.count():  # phones are signed up but none got it: let a retry try again
+                with sessions() as s:
+                    s.execute(update(Lead).where(Lead.execution_id == execution_id).values(pushed_at=None))
+                    s.commit()
+
+    def _after_call(execution_id: str) -> None:
+        if settings.broker_mode:
+            _push_lead(execution_id)
+        else:
+            _send_summary(execution_id)
+
     @app.post("/webhook")
+    @app.post("/webhooks/bolna")
     async def webhook(
         request: Request,
         background: BackgroundTasks,
@@ -270,7 +329,7 @@ def create_app(
         except IntegrityError:
             s.rollback()
             if summary.status == "completed":  # a retry may be what finally gets the summary out
-                background.add_task(_send_summary, summary.execution_id)
+                background.add_task(_after_call, summary.execution_id)
             return {"ok": True, "duplicate": True}
 
         # 2. Upsert the call. Statuses can arrive out of order; never go back from a final one.
@@ -286,11 +345,13 @@ def create_app(
             value = getattr(summary, name)
             if value not in ("", 0, False, None):
                 setattr(call, name, value)
+        if settings.broker_mode and summary.status == "completed":
+            _store_lead(s, payload)  # in the same commit, so the card is in the app before we answer
         s.commit()
 
         # 3. Only a completed call has transcript, recording and extractions. Reply fast, send later.
         if summary.status == "completed":
-            background.add_task(_send_summary, summary.execution_id)
+            background.add_task(_after_call, summary.execution_id)
         return {"ok": True}
 
     # ---------- Telegram control ----------

@@ -102,6 +102,26 @@ class PushSub(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class Lead(Base):
+    """One finished call in the broker pilot: a lead card, or a no-card row (Spam, No conversation)
+    for the daily report. Keyed by the execution id, so a retried webhook can't make a second card."""
+
+    __tablename__ = "leads"
+
+    execution_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    outcome: Mapped[str] = mapped_column(String(32), default="")  # Lead | Spam | No conversation
+    number: Mapped[str] = mapped_column(String(32), default="")
+    name: Mapped[str] = mapped_column(String(128), default="")
+    requirement: Mapped[str] = mapped_column(String(16), default="")  # Buy | Rent | Sell | Broker | ""
+    area: Mapped[str] = mapped_column(String(256), default="")
+    budget: Mapped[str] = mapped_column(String(256), default="")
+    callback_time: Mapped[str] = mapped_column(String(256), default="")
+    status: Mapped[str] = mapped_column(String(16), default="")  # "" | called_back | not_a_lead
+    status_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    pushed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
 class KV(Base):
     """Small runtime settings, e.g. the Bolna agent id created from Telegram."""
 

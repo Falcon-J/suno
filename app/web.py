@@ -1,5 +1,6 @@
 """The Suno web app: a small installable PWA, served at /app, that does what the Telegram bot does.
 
+- Leads (broker pilot): the after-call lead card, with Called back and Not a lead.
 - Live: calls waiting for your decision, with the same first-tap-wins logic as the Telegram card.
 - Calls: the call log with summary, transcript and recording.
 - Contacts: VIPs, known contacts and blocked numbers.
@@ -26,7 +27,8 @@ from sqlalchemy.orm import sessionmaker
 from app.caller_vars import parse_window
 from app.config import Settings
 from app.contacts import normalize_number
-from app.db import Call, SavedContact, Screen, utcnow
+from app.db import Call, Lead, SavedContact, Screen, utcnow
+from app.leads import ACTIONS, HINT, LeadCard, card_lines
 from app.push import Pusher
 from app.screening import Screener, _aware
 from app.telegram_bot import TelegramCommands
@@ -90,6 +92,12 @@ class PushSubIn(BaseModel):
 
 class PushEndpoint(BaseModel):
     endpoint: str
+
+
+class PushLeadAction(BaseModel):
+    endpoint: str
+    lead_id: str
+    action: str  # cb | nl
 
 
 class PushDecision(BaseModel):
@@ -159,6 +167,53 @@ def web_router(
         with sessions() as s:
             row = s.get(Screen, screen_id)
             return {"toast": toast, "screen": screen_json(row) if row else None}
+
+    # ---------- leads (broker pilot) ----------
+
+    def lead_json(row: Lead) -> dict[str, Any]:
+        lines = card_lines(LeadCard.from_row(row))
+        return {
+            "id": row.execution_id,
+            "title": lines[0],
+            "lines": lines[1:],
+            "number": row.number,
+            "status": row.status,
+            "created_at": _aware(row.created_at).isoformat(),
+        }
+
+    def set_lead_status(lead_id: str, action: str) -> dict[str, Any]:
+        status = ACTIONS.get(action)
+        if not status:
+            raise HTTPException(422, "action must be cb (Called back) or nl (Not a lead)")
+        with sessions() as s:
+            row = s.get(Lead, lead_id)
+            if row is None or row.outcome != "Lead":
+                raise HTTPException(404, "no such lead")
+            row.status = status  # the last tap wins, so a wrong tap can be fixed
+            row.status_at = utcnow()
+            s.commit()
+            return lead_json(row)
+
+    @api.get("/leads")
+    def leads(limit: int = 50) -> dict[str, Any]:
+        limit = min(max(limit, 1), 200)
+        with sessions() as s:
+            cards = s.scalars(
+                select(Lead).where(Lead.outcome == "Lead").order_by(Lead.created_at.desc()).limit(limit)
+            ).all()
+            since = utcnow() - timedelta(days=1)
+            skipped = s.scalars(
+                select(Lead.outcome).where(Lead.outcome != "Lead").where(Lead.created_at >= since)
+            ).all()
+        return {
+            "leads": [lead_json(r) for r in cards],
+            "hint": HINT,
+            "no_card_24h": {o: skipped.count(o) for o in sorted(set(skipped))},
+        }
+
+    @api.post("/leads/{lead_id}/{action}")
+    def lead_action(lead_id: str, action: str) -> dict[str, Any]:
+        return set_lead_status(lead_id, action)
 
     # ---------- call log ----------
 
@@ -254,6 +309,7 @@ def web_router(
         number = commands._kv("suno_number")
         return {
             "owner_name": settings.owner_name,
+            "mode": "broker" if settings.broker_mode else "screener",
             "screening": commands.screening(),
             "quiet_hours": commands.quiet_window(),
             "suno_number": number,
@@ -339,6 +395,14 @@ def web_router(
             raise HTTPException(401, "unknown device")
         toast = await run_in_threadpool(screener.decide, body.screen_id, code)
         return {"toast": toast}
+
+    @router.post("/push/lead")
+    def push_lead(body: PushLeadAction) -> dict[str, str]:
+        """Called back / Not a lead, tapped on the notification itself. Same device check as /push/decide."""
+        if not (valid_push_endpoint(body.endpoint) and pusher.is_subscribed(body.endpoint)):
+            raise HTTPException(401, "unknown device")
+        set_lead_status(body.lead_id, body.action)
+        return {"toast": "✅ Called back, noted" if body.action == "cb" else "🚫 Marked not a lead"}
 
     # ---------- the app itself ----------
 

@@ -11,6 +11,10 @@ class Settings(BaseSettings):
     owner_name: str = "Omkar"
     owner_phone: str = ""
 
+    # "screener": the original live screener (ask the owner mid-call, Telegram summary).
+    # "broker": the 18 Dec pilot. Lead-taking agent, and an after-call lead card in the Suno app only.
+    agent_mode: str = "screener"
+
     bolna_api_key: str = ""
     bolna_agent_id: str = ""
     bolna_base_url: str = "https://api.bolna.ai"
@@ -41,6 +45,10 @@ class Settings(BaseSettings):
     @property
     def base_url(self) -> str:
         return (self.public_base_url or self.render_external_url or "http://localhost:8000").rstrip("/")
+
+    @property
+    def broker_mode(self) -> bool:
+        return self.agent_mode.strip().lower() == "broker"
 
     @property
     def telegram_secret(self) -> str:
