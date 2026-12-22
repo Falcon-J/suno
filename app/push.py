@@ -1,6 +1,6 @@
 """Web Push: rings the installed Suno app on your phone, even when the app is closed.
 
-This is what lets Suno work without Telegram. The server signs pushes with a VAPID key it creates
+The server signs pushes with a VAPID key it creates
 on first use and keeps in the database (or VAPID_PRIVATE_KEY, a PEM, if you set one), so there's
 nothing to configure. Each phone that turns on alerts stores one PushSub row.
 """
@@ -15,7 +15,7 @@ from typing import Any
 from cryptography.hazmat.primitives import serialization
 from py_vapid import Vapid02
 from pywebpush import WebPushException, webpush
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
 from app.db import KV, PushSub
@@ -76,32 +76,37 @@ class Pusher:
 
     # ---------- subscriptions ----------
 
-    def subscribe(self, endpoint: str, p256dh: str, auth: str, label: str = "") -> None:
+    def subscribe(self, account_id: int, endpoint: str, p256dh: str, auth: str) -> None:
         with self.sessions() as s:
-            s.merge(PushSub(endpoint=endpoint, p256dh=p256dh, auth=auth, label=label[:128]))
+            s.merge(PushSub(account_id=account_id, endpoint=endpoint, p256dh=p256dh, auth=auth))
             s.commit()
 
-    def unsubscribe(self, endpoint: str) -> None:
+    def unsubscribe(self, endpoint: str, account_id: int | None = None) -> None:
         with self.sessions() as s:
             row = s.get(PushSub, endpoint)
-            if row:
+            if row and account_id in (None, row.account_id):
                 s.delete(row)
                 s.commit()
 
-    def is_subscribed(self, endpoint: str) -> bool:
+    def account_of(self, endpoint: str) -> int | None:
+        """Whose phone this is. A push address is unguessable, so it can stand in for a sign-in."""
         with self.sessions() as s:
-            return s.get(PushSub, endpoint) is not None
+            row = s.get(PushSub, endpoint)
+            return row.account_id if row else None
 
-    def count(self) -> int:
+    def count(self, account_id: int) -> int:
         with self.sessions() as s:
-            return len(s.scalars(select(PushSub.endpoint)).all())
+            return s.scalar(select(func.count()).select_from(PushSub).where(PushSub.account_id == account_id)) or 0
 
     # ---------- sending ----------
 
-    def notify(self, payload: dict[str, Any], ttl: int = 60, urgency: str = "high") -> int:
-        """Push to every subscribed device at once. Returns how many accepted it."""
+    def notify(self, account_id: int, payload: dict[str, Any], ttl: int = 60, urgency: str = "high") -> int:
+        """Push to all of one person's phones at once. Returns how many accepted it."""
         with self.sessions() as s:
-            subs = [(r.endpoint, r.p256dh, r.auth) for r in s.scalars(select(PushSub)).all()]
+            subs = [
+                (r.endpoint, r.p256dh, r.auth)
+                for r in s.scalars(select(PushSub).where(PushSub.account_id == account_id))
+            ]
         if not subs:
             return 0
         data = json.dumps(payload)

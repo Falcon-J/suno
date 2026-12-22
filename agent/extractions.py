@@ -1,5 +1,5 @@
 """Post-call extractions (Bolna dispositions). They run on every finished call and arrive in
-`extracted_data` on the webhook, which is what our Telegram summary is built from."""
+`extracted_data` on the webhook, which is what the call in the app is built from."""
 
 CATEGORY = "Suno"
 

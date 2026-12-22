@@ -45,7 +45,7 @@ def caller_vars(
     base = {
         "local_time": now.strftime("%A %I:%M %p"),
         "quiet_hours": "yes" if quiet else "no",
-        # Live screening: Suno asks the owner on Telegram before deciding. The ask_owner tool
+        # Live screening: Suno asks the owner in the app before deciding. The ask_owner tool
         # sends caller_number back to us, so the owner sees who is on the line.
         "screening": "on" if screening == "on" else "off",
         "caller_number": number or "unknown",

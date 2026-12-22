@@ -1,45 +1,27 @@
-"""Broker pilot: the after-call lead card in the Suno app (brief, "Webhook contract", 18 Dec 2026).
+"""Property leads: the after-call card (brief, "Webhook contract", 18 Dec 2026).
 
 The five calls from the brief's test script are replayed here as the webhooks Bolna would send for
 them. What the agent says on the call can only be checked on a real call; these tests hold the card
 side: which calls make a card, what it says, that it is pushed once, and that the buttons work.
 """
 
-import json
-
-from fastapi.testclient import TestClient
+import pytest
 
 from agent.broker import LEAD_DISPOSITIONS, build_broker_payload, current_synthesizer
 from agent.lint import check_tool_variables
-from app.config import Settings
-from app.db import make_sessionmaker
-from app.leads import HINT, LeadCard, card_lines, format_number, parse_lead
-from app.main import create_app
-from app.push import Pusher
-from tests.conftest import FakeNotifier
-from tests.test_push import PHONE, FakeSend
+from app.leads import LeadCard, card_lines, format_number, parse_lead
+from tests.conftest import OPERATOR, PHONE, World
 
-AUTH = {"Authorization": "Bearer api-secret"}
 HOOK = "/webhooks/bolna?token=hook-secret"
 CALLER = "+919876543210"
+EMPTY = dict.fromkeys(("caller_name", "requirement", "area", "budget_or_price", "callback_time"), "")
 
 
-def make(tmp_path, contacts):
-    settings = Settings(
-        _env_file=None,
-        agent_mode="broker",
-        owner_name="Omkar",
-        webhook_token="hook-secret",
-        api_token="api-secret",
-        database_url=f"sqlite:///{tmp_path}/leads.db",
-    )
-    sessions = make_sessionmaker(settings.database_url)
-    send = FakeSend()
-    notifier = FakeNotifier()
-    app = create_app(settings, notifier, contacts, sessions, pusher=Pusher(sessions, send=send))
-    client = TestClient(app)
-    client.post("/api/push/subscribe", headers=AUTH, json=PHONE)
-    return client, send, notifier
+@pytest.fixture
+def broker(tmp_path):
+    w = World(f"sqlite:///{tmp_path}/leads.db", agent_mode="broker")
+    w.do("/push/subscribe", PHONE)
+    return w
 
 
 def bolna(id_, lead=None, status="completed", duration=48, termination="", number=CALLER):
@@ -58,28 +40,18 @@ def bolna(id_, lead=None, status="completed", duration=48, termination="", numbe
         "conversation_duration": duration,
         "termination_reason": termination,
         "transcript": "assistant: Namaste...",
-        "telephony_data": {"from_number": number, "to_number": "+918000000000"},
+        "telephony_data": {"call_type": "inbound", "from_number": number, "to_number": "+918000000000"},
         "extracted_data": extracted,
     }
-
-
-def leads(client):
-    return client.get("/api/leads", headers=AUTH).json()
-
-
-def pushes(send):
-    return [json.loads(c["data"]) for c in send.calls]
 
 
 # ---------- the five test calls ----------
 
 
-def test_call_1_clean_buy_lead(tmp_path, contacts):
-    c, send, notifier = make(tmp_path, contacts)
+def test_call_1_clean_buy_lead(broker):
     # Bolna posts call-disconnected first, with zeros. It must not make a card.
-    c.post(HOOK, json=bolna("call-1", status="call-disconnected", duration=0))
-    assert leads(c)["leads"] == [] and send.calls == []
-
+    broker.client.post(HOOK, json=bolna("call-1", status="call-disconnected", duration=0))
+    assert broker.get("/inbox")["calls"] == [] and broker.push.sent == []
     lead = {
         "caller_name": "Rakesh",
         "requirement": "Buy",
@@ -88,11 +60,12 @@ def test_call_1_clean_buy_lead(tmp_path, contacts):
         "callback_time": "aaj shaam 7 baje ke baad",
         "card_outcome": "Lead",
     }
-    assert c.post(HOOK, json=bolna("call-1", lead)).json() == {"ok": True}
+    assert broker.client.post(HOOK, json=bolna("call-1", lead)).json() == {"ok": True}
 
-    card = leads(c)["leads"][0]
-    assert card["title"] == "📞 Naya lead: Rakesh, Buy, Whitefield"
-    assert card["lines"] == [
+    # The push is the brief's card, word for word, with the first line as the title.
+    (sent,) = broker.push.sent
+    assert (sent["type"], sent["id"], sent["title"]) == ("lead", "call-1", "📞 Naya lead: Rakesh, Buy, Whitefield")
+    assert sent["body"].split("\n") == [
         "Naam: Rakesh",
         "Requirement: Buy",
         "Area: Whitefield",
@@ -100,231 +73,99 @@ def test_call_1_clean_buy_lead(tmp_path, contacts):
         "Call back: aaj shaam 7 baje ke baad",
         "Number: +91 98765 43210",
     ]
-    assert card["number"] == CALLER  # the caller's real number, from the payload, dialable from the card
-    # Pushed to the phone straight away, first line as the notification title.
-    msg = pushes(send)[0]
-    assert msg == {"type": "lead", "id": "call-1", "title": card["title"], "body": "\n".join(card["lines"])}
-    assert notifier.sent == []  # no Telegram in the pilot
+    (row,) = broker.get("/inbox")["calls"]
+    assert (row["who"], row["label"], row["todo"], row["call_back"]) == ("Rakesh", "Lead", True, CALLER)
+    assert row["line"] == "Buy, Whitefield, 80 lakh - 1 crore. Call back aaj shaam 7 baje ke baad."
+    assert ["Budget", "80 lakh - 1 crore"] in broker.get("/calls/call-1")["facts"]
 
 
-def test_call_2_sell_labels_expected_price(tmp_path, contacts):
-    c, _, _ = make(tmp_path, contacts)
+def test_call_2_sell_labels_expected_price(broker):
+    lead = {**EMPTY, "requirement": "Sell", "area": "Sarjapur", "budget_or_price": "2 crore", "card_outcome": "Lead"}
+    broker.client.post(HOOK, json=bolna("call-2", lead))
+    body = broker.push.sent[0]["body"]
+    assert "Expected price: 2 crore" in body and "Budget" not in body and "Naam: -" in body
+
+
+def test_call_3_spam_makes_no_card_and_is_counted_once(broker):
+    for _ in range(2):  # Bolna's retry
+        broker.client.post(HOOK, json=bolna("call-3", {**EMPTY, "card_outcome": "Spam"}, duration=9))
+    box = broker.get("/inbox")
+    assert box["calls"] == [] and broker.push.sent == [] and box["no_card_24h"] == {"Spam": 1}
+
+
+def test_call_4_machine_question_then_refusal(broker):
+    broker.client.post(HOOK, json=bolna("call-4", {**EMPTY, "card_outcome": "Lead"}, duration=20))
+    (sent,) = broker.push.sent
+    assert sent["title"] == "📞 Naya lead: -, -, -" and "Call back: koi time nahi bataya" in sent["body"]
+    assert broker.get("/inbox")["calls"][0]["who"] == "+91 98765 43210"
+
+
+def test_call_5_co_broker(broker):
     lead = {
-        "caller_name": "",
-        "requirement": "Sell",
-        "area": "Sarjapur",
-        "budget_or_price": "2 crore",
-        "callback_time": "kal",
-        "card_outcome": "Lead",
-    }
-    c.post(HOOK, json=bolna("call-2", lead))
-    card = leads(c)["leads"][0]
-    assert "Expected price: 2 crore" in card["lines"]
-    assert not any(line.startswith("Budget") for line in card["lines"])
-    assert "Requirement: Sell" in card["lines"] and "Naam: -" in card["lines"]
-
-
-def test_call_3_spam_makes_no_card_and_one_log_row(tmp_path, contacts):
-    c, send, _ = make(tmp_path, contacts)
-    lead = {
-        "caller_name": "",
-        "requirement": "",
-        "area": "",
-        "budget_or_price": "",
-        "callback_time": "",
-        "card_outcome": "Spam",
-    }
-    c.post(HOOK, json=bolna("call-3", lead, duration=9))
-    c.post(HOOK, json=bolna("call-3", lead, duration=9))  # Bolna's retry
-    data = leads(c)
-    assert data["leads"] == [] and send.calls == []
-    assert data["no_card_24h"] == {"Spam": 1}
-
-
-def test_call_4_machine_question_then_refusal(tmp_path, contacts):
-    c, send, _ = make(tmp_path, contacts)
-    lead = {
-        "caller_name": "",
-        "requirement": "",
-        "area": "",
-        "budget_or_price": "",
-        "callback_time": "",
-        "card_outcome": "Lead",
-    }
-    c.post(HOOK, json=bolna("call-4", lead, duration=20))
-    card = leads(c)["leads"][0]
-    assert card["title"] == "📞 Naya lead: -, -, -"
-    assert card["lines"] == [
-        "Naam: -",
-        "Requirement: -",
-        "Area: -",
-        "Budget: -",
-        "Call back: koi time nahi bataya",
-        "Number: +91 98765 43210",
-    ]
-    assert len(send.calls) == 1
-
-
-def test_call_5_co_broker(tmp_path, contacts):
-    c, _, _ = make(tmp_path, contacts)
-    lead = {
-        "caller_name": "",
+        **EMPTY,
         "requirement": "Broker",
         "area": "Whitefield",
-        "budget_or_price": "",
         "callback_time": "kal subah",
         "card_outcome": "Lead",
     }
-    c.post(HOOK, json=bolna("call-5", lead))
-    card = leads(c)["leads"][0]
-    assert "Requirement: Broker" in card["lines"] and "Area: Whitefield" in card["lines"]
-    assert "Call back: kal subah" in card["lines"] and "Budget: -" in card["lines"]
+    broker.client.post(HOOK, json=bolna("call-5", lead))
+    body = broker.push.sent[0]["body"]
+    assert "Requirement: Broker" in body and "Call back: kal subah" in body and "Budget: -" in body
 
 
-def test_five_calls_together_give_four_cards_and_never_two_for_one_call(tmp_path, contacts):
+def test_five_calls_together_give_four_cards_and_never_two_for_one_call(broker):
     """The brief's fail-all rules: one call never makes two cards, and the spam call makes none."""
-    c, send, _ = make(tmp_path, contacts)
-    empty = dict.fromkeys(("caller_name", "requirement", "area", "budget_or_price", "callback_time"), "")
-    calls = {
-        "call-1": {**empty, "caller_name": "Rakesh", "requirement": "Buy", "card_outcome": "Lead"},
-        "call-2": {**empty, "requirement": "Sell", "card_outcome": "Lead"},
-        "call-3": {**empty, "card_outcome": "Spam"},
-        "call-4": {**empty, "card_outcome": "Lead"},
-        "call-5": {**empty, "requirement": "Broker", "card_outcome": "Lead"},
-    }
+    outcomes = {"call-1": "Lead", "call-2": "Lead", "call-3": "Spam", "call-4": "Lead", "call-5": "Lead"}
     for _ in range(3):  # every delivery retried
-        for id_, lead in calls.items():
-            c.post(HOOK, json=bolna(id_, lead))
-    ids = [card["id"] for card in leads(c)["leads"]]
-    assert sorted(ids) == ["call-1", "call-2", "call-4", "call-5"]
-    assert sorted(m["id"] for m in pushes(send)) == sorted(ids)
+        for id_, outcome in outcomes.items():
+            broker.client.post(HOOK, json=bolna(id_, {**EMPTY, "card_outcome": outcome}))
+    ids = ["call-1", "call-2", "call-4", "call-5"]
+    assert sorted(c["id"] for c in broker.get("/inbox")["calls"]) == ids
+    assert sorted(m["id"] for m in broker.push.sent) == ids
 
 
 # ---------- the rest of the webhook contract ----------
 
 
-def test_unanswered_calls_make_no_card(tmp_path, contacts):
-    c, send, _ = make(tmp_path, contacts)
-    c.post(HOOK, json=bolna("a", {"card_outcome": "Lead"}, duration=0))
-    c.post(HOOK, json=bolna("b", {"card_outcome": "Lead"}, termination="no-answer"))
-    c.post(HOOK, json=bolna("c", {"caller_name": "", "card_outcome": "No conversation"}, duration=4))
-    data = leads(c)
-    assert data["leads"] == [] and send.calls == []
-    assert data["no_card_24h"] == {"No conversation": 3}
+def test_unanswered_calls_make_no_card(broker):
+    broker.client.post(HOOK, json=bolna("a", {"card_outcome": "Lead"}, duration=0))
+    broker.client.post(HOOK, json=bolna("b", {"card_outcome": "Lead"}, termination="no-answer"))
+    broker.client.post(HOOK, json=bolna("c", {"card_outcome": "No conversation"}, duration=4))
+    box = broker.get("/inbox")
+    assert box["calls"] == [] and broker.push.sent == [] and box["no_card_24h"] == {"No conversation": 3}
 
 
-def test_failed_extraction_still_sends_a_thin_card(tmp_path, contacts):
-    c, send, _ = make(tmp_path, contacts)
-    c.post(HOOK, json=bolna("x", None))
-    card = leads(c)["leads"][0]
-    assert card["title"] == "📞 Naya lead: -, -, -" and "Number: +91 98765 43210" in card["lines"]
-    assert len(send.calls) == 1
+def test_failed_extraction_still_sends_a_thin_card(broker):
+    broker.client.post(HOOK, json=bolna("x", None))
+    assert "Number: +91 98765 43210" in broker.push.sent[0]["body"]
 
 
-def test_requirement_is_never_a_fifth_value(tmp_path, contacts):
-    card = parse_lead(bolna("x", {"requirement": "Lease", "card_outcome": "Lead"}))
-    assert card.requirement == ""
+def test_requirement_is_never_a_fifth_value():
+    assert parse_lead(bolna("x", {"requirement": "Lease", "card_outcome": "Lead"})).requirement == ""
     assert parse_lead(bolna("x", {"requirement": "buy"})).requirement == "Buy"
 
 
-def test_old_webhook_path_works_too(tmp_path, contacts):
-    c, _, _ = make(tmp_path, contacts)
-    c.post("/webhook?token=hook-secret", json=bolna("y", {"card_outcome": "Lead"}))
-    assert len(leads(c)["leads"]) == 1
+def test_called_back_and_not_a_lead(broker):
+    broker.client.post(HOOK, json=bolna("call-1", {"caller_name": "Rakesh", "card_outcome": "Lead"}))
+    broker.do("/calls/call-1/called_back")
+    r = broker.client.post(
+        "/push/handled", json={"endpoint": PHONE["endpoint"], "id": "call-1", "action": "not_a_lead"}
+    )  # a wrong tap can be fixed, from the notification too
+    assert r.status_code == 200
+    (row,) = broker.get("/inbox")["calls"]
+    assert (row["label"], row["todo"]) == ("Not a lead", False)
 
 
-def test_webhook_needs_the_token(tmp_path, contacts):
-    c, _, _ = make(tmp_path, contacts)
-    assert c.post("/webhooks/bolna", json=bolna("z", {})).status_code == 401
+def test_each_person_picks_their_own_kind(broker):
+    """Leads for the operator, live screening for Asha, on one server."""
+    asha = broker.sign_up(kind="screener")
+    assert broker.get("/me", OPERATOR)["kind"] == "broker" and broker.get("/me", asha)["kind"] == "screener"
 
 
-# ---------- buttons ----------
-
-
-def test_called_back_and_not_a_lead_in_the_app(tmp_path, contacts):
-    c, _, _ = make(tmp_path, contacts)
-    c.post(HOOK, json=bolna("call-1", {"caller_name": "Rakesh", "card_outcome": "Lead"}))
-    r = c.post("/api/leads/call-1/cb", headers=AUTH)
-    assert r.json()["status"] == "called_back"
-    r = c.post("/api/leads/call-1/nl", headers=AUTH)  # a wrong tap can be fixed
-    assert r.json()["status"] == "not_a_lead"
-    assert leads(c)["leads"][0]["status"] == "not_a_lead"
-    assert leads(c)["hint"] == HINT
-    assert c.post("/api/leads/call-1/xx", headers=AUTH).status_code == 422
-    assert c.post("/api/leads/nope/cb", headers=AUTH).status_code == 404
-    assert c.post("/api/leads/call-1/cb").status_code == 401
-
-
-def test_buttons_on_the_notification(tmp_path, contacts):
-    c, _, _ = make(tmp_path, contacts)
-    c.post(HOOK, json=bolna("call-1", {"card_outcome": "Lead"}))
-    stranger = {"endpoint": "https://push.example.com/nope", "lead_id": "call-1", "action": "cb"}
-    assert c.post("/push/lead", json=stranger).status_code == 401
-    r = c.post("/push/lead", json={"endpoint": PHONE["endpoint"], "lead_id": "call-1", "action": "cb"})
-    assert r.status_code == 200 and "Called back" in r.json()["toast"]
-    assert leads(c)["leads"][0]["status"] == "called_back"
-
-
-def test_spam_row_has_no_buttons(tmp_path, contacts):
-    c, _, _ = make(tmp_path, contacts)
-    c.post(HOOK, json=bolna("s", {"card_outcome": "Spam"}))
-    assert c.post("/api/leads/s/cb", headers=AUTH).status_code == 404
-
-
-def test_a_failed_push_is_retried_on_the_next_delivery(tmp_path, contacts):
-    c, send, _ = make(tmp_path, contacts)
-    send.fail_with = 500
-    c.post(HOOK, json=bolna("r", {"card_outcome": "Lead"}))
-    assert send.calls == [] and len(leads(c)["leads"]) == 1  # the card is in the app either way
-    send.fail_with = 0
-    c.post(HOOK, json=bolna("r", {"card_outcome": "Lead"}))
-    assert len(send.calls) == 1
-
-
-def test_settings_tell_the_app_it_is_the_broker_pilot(tmp_path, contacts):
-    c, _, _ = make(tmp_path, contacts)
-    assert c.get("/api/settings", headers=AUTH).json()["mode"] == "broker"
-
-
-def test_screener_mode_is_unchanged(client, notifier):
-    from tests.conftest import execution
-
-    client.post("/webhook?token=hook-secret", json=execution())
-    assert len(notifier.sent) == 1
-    assert client.get("/api/leads", headers=AUTH).json()["leads"] == []
-
-
-# ---------- card text ----------
-
-
-def test_number_spacing():
-    assert format_number("+919876543210") == "+91 98765 43210"
-    assert format_number("9876543210") == "+91 98765 43210"
-    assert format_number("+14155550100") == "+14155550100"
-    assert format_number("XXXXXX3210") == "XXXXXX3210"  # masked: shown as the payload carries it
-    assert format_number("") == "-"
-
-
-def test_card_matches_the_brief_example():
-    card = LeadCard(
-        "e",
-        "Lead",
-        "+919876543210",
-        "Rakesh Sharma",
-        "Buy",
-        "Whitefield",
-        "80 lakh - 1 crore",
-        "aaj shaam 7 baje ke baad",
-    )
-    assert card_lines(card) == [
-        "📞 Naya lead: Rakesh Sharma, Buy, Whitefield",
-        "Naam: Rakesh Sharma",
-        "Requirement: Buy",
-        "Area: Whitefield",
-        "Budget: 80 lakh - 1 crore",
-        "Call back: aaj shaam 7 baje ke baad",
-        "Number: +91 98765 43210",
-    ]
+def test_number_spacing_and_dashes():
+    assert format_number("9876543210") == format_number(CALLER) == "+91 98765 43210"
+    assert format_number("") == "-" and format_number("+14155550123") == "+14155550123"
+    assert card_lines(LeadCard("x", "Lead"))[0] == "📞 Naya lead: -, -, -"
 
 
 # ---------- agent ----------

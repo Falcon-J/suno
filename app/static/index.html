@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f766e">
 <title>Suno</title>
-<link rel="manifest" href="/app/static/manifest.webmanifest">
+<link rel="manifest" id="manifest" href="/app/manifest.webmanifest">
 <link rel="icon" href="/app/static/icon-192.png">
 <link rel="apple-touch-icon" href="/app/static/icon-192.png">
 <link rel="stylesheet" href="/app/static/app.css">
@@ -13,177 +13,71 @@
 <body>
 <header class="top">
   <img src="/app/static/icon-192.png" alt="" width="28" height="28">
-  <h1>Suno</h1>
-  <span id="conn" class="pill" hidden>offline</span>
+  <span class="brand">Suno</span>
+  <span id="conn" class="pill" hidden>Offline</span>
 </header>
 
-<main>
-  <!-- sign in -->
-  <section id="login" class="view" hidden>
-    <h2>Sign in</h2>
-    <p class="muted">Paste the <code>API_TOKEN</code> from your Suno server's environment. It stays on this device.</p>
-    <form id="login-form" class="stack">
-      <input id="token" type="password" autocomplete="current-password" placeholder="API token" required>
-      <button class="primary" type="submit">Open Suno</button>
-      <p id="login-err" class="err" role="alert"></p>
+<main id="main" tabindex="-1">
+  <!-- Calls waiting for a decision. Above every view, so a caller is never missed. -->
+  <div id="live" aria-live="assertive"></div>
+
+  <!-- first visit: who you are, and what Suno should do -->
+  <section id="start" class="view" hidden>
+    <h1>Suno answers the calls you miss</h1>
+    <p class="lead-in">It finds out who's calling and why, then tells you on this phone. You keep your own number.</p>
+    <form id="signup" class="stack">
+      <label for="su-name">Your name</label>
+      <input id="su-name" autocomplete="name" maxlength="60" required>
+      <p class="hint">Suno says this to callers.</p>
+      <label for="su-phone">Your mobile number</label>
+      <input id="su-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="98765 43210" required>
+      <fieldset>
+        <legend>What should Suno do?</legend>
+        <label class="opt"><input type="radio" name="kind" value="screener" checked>
+          <span><b>Ask me, live</b><small>The caller waits while you choose: take it, get a message, or decline.</small></span></label>
+        <label class="opt"><input type="radio" name="kind" value="broker">
+          <span><b>Take property leads</b><small>For brokers. Suno gets the name, area, budget and callback time, and sends you a card.</small></span></label>
+      </fieldset>
+      <p id="su-err" class="err" role="alert"></p>
+      <button class="primary" type="submit">Continue</button>
+      <p class="hint">Calls Suno answers are recorded and written down for you. You can delete everything from Settings.</p>
     </form>
+    <details class="fold">
+      <summary>I already have Suno</summary>
+      <form id="signin" class="stack">
+        <label for="si-code">Sign-in code</label>
+        <input id="si-code" autocomplete="off" autocapitalize="off" required>
+        <p class="hint">On your other phone, open Settings, then This phone, then Add another phone.</p>
+        <p id="si-err" class="err" role="alert"></p>
+        <button type="submit">Sign in</button>
+      </form>
+    </details>
   </section>
 
-  <!-- leads (broker pilot): one card per call, after the call ends -->
-  <section id="leads" class="view" hidden>
-    <p id="no-card" class="muted small" hidden></p>
-    <div id="lead-list" aria-live="polite"></div>
-    <div id="leads-empty" class="empty" hidden>
-      <div class="big">📇</div>
-      <p><b>Abhi koi lead nahi.</b></p>
-      <p class="muted">Jab Suno aapki missed call uthayega, call khatam hote hi lead ka card yahan aayega.</p>
-      <p class="muted"><button class="link" data-action="enable-alerts">Turn on alerts</button> so the card rings this phone.</p>
-    </div>
-  </section>
+  <!-- setup: drawn by app.js, one step at a time -->
+  <section id="setup" class="view" hidden></section>
 
-  <!-- live -->
-  <section id="live" class="view" hidden>
-    <div id="live-list" aria-live="polite"></div>
-    <div id="live-empty" class="empty">
-      <div class="big">🎧</div>
-      <p><b>No one on the line.</b></p>
-      <p class="muted">When Suno answers a call, it asks you here: take it, take a message, or decline.</p>
-      <p id="alerts-hint" class="muted" hidden><button class="link" data-action="enable-alerts">Turn on alerts</button> so Suno can ring you, even when it's closed.</p>
-    </div>
-  </section>
-
-  <!-- calls -->
   <section id="calls" class="view" hidden>
-    <div class="filters" role="group" aria-label="Filter calls">
-      <button class="chip on" data-filter="all">All</button>
-      <button class="chip" data-filter="message">Messages</button>
-      <button class="chip" data-filter="put_through">Put through</button>
-      <button class="chip" data-filter="ended">Declined</button>
+    <a id="unfinished" class="banner" href="#setup" hidden></a>
+    <div class="chips" role="group" aria-label="Show">
+      <button data-filter="open" aria-pressed="true">To do</button>
+      <button data-filter="all" aria-pressed="false">All calls</button>
     </div>
     <ul id="call-list" class="list"></ul>
-    <p id="calls-empty" class="empty muted" hidden>No calls yet. Try a test call from Setup.</p>
+    <div id="calls-empty" class="empty" hidden></div>
+    <p id="no-card" class="hint" hidden></p>
   </section>
 
-  <!-- call detail -->
-  <section id="call" class="view" hidden>
-    <button class="link back" data-action="back">‹ Calls</button>
-    <div id="call-body"></div>
-  </section>
-
-  <!-- contacts -->
-  <section id="contacts" class="view" hidden>
-    <form id="contact-form" class="card stack">
-      <h2>Add someone</h2>
-      <input id="c-number" inputmode="tel" placeholder="+91 98…" required>
-      <input id="c-name" placeholder="Name">
-      <div class="seg" role="radiogroup" aria-label="Type">
-        <label><input type="radio" name="kind" value="vip" checked> ⭐ VIP</label>
-        <label><input type="radio" name="kind" value="contact"> 👤 Contact</label>
-        <label><input type="radio" name="kind" value="blocked"> 🚫 Block</label>
-      </div>
-      <p class="muted small">VIPs get put through. Contacts get a message taken. Blocked numbers are ended politely.</p>
-      <button class="primary" type="submit">Save</button>
-    </form>
-    <ul id="contact-list" class="list"></ul>
-  </section>
-
-  <!-- setup -->
-  <section id="setup" class="view" hidden>
-    <div class="card">
-      <h2>Your Suno number</h2>
-      <p id="num-status" class="muted"></p>
-      <form id="num-form" class="row">
-        <input id="num" inputmode="tel" placeholder="+91 80…">
-        <button type="submit">Save</button>
-      </form>
-      <div id="fwd"></div>
-    </div>
-
-    <div class="card" id="screening-card">
-      <h2>Screening</h2>
-      <label class="toggle"><input type="checkbox" id="screening"> <span>Ask me before Suno decides</span></label>
-      <p class="muted small">Off: Suno decides alone using your VIP list.</p>
-      <label for="quiet" class="lbl">Quiet hours (India time)</label>
-      <form id="quiet-form" class="row">
-        <input id="quiet" placeholder="22:00-07:00, or empty for off">
-        <button type="submit">Save</button>
-      </form>
-      <p class="muted small">During quiet hours only real emergencies get through, even VIPs.</p>
-    </div>
-
-    <div class="card">
-      <h2>Alerts on this phone</h2>
-      <p id="alert-status" class="muted small"></p>
-      <div class="btns">
-        <button id="alerts-on" class="primary" data-action="enable-alerts">Turn on alerts</button>
-        <button id="alerts-test" data-action="test-alert" hidden>Send a test alert</button>
-        <button id="alerts-off" data-action="disable-alerts" hidden>Turn off</button>
-      </div>
-      <p class="muted small">On Android, a call alert has <b>Take it</b> and <b>Message</b> buttons, so you can decide without opening Suno. On iPhone, add Suno to your Home Screen first (Share › Add to Home Screen).</p>
-    </div>
-
-    <div class="card">
-      <h2>Test call</h2>
-      <p class="muted small">Suno rings this number so you can play a caller. Use a friend's number to see the transfer.</p>
-      <form id="test-form" class="row">
-        <input id="test-num" inputmode="tel" placeholder="Your phone (default)">
-        <button type="submit">Call</button>
-      </form>
-    </div>
-
-    <div class="card">
-      <h2>Status</h2>
-      <ul id="status" class="checks"></ul>
-      <div class="btns">
-        <button class="link" data-action="share-link">Sign in on another phone</button>
-        <button class="link" data-action="logout">Sign out of this device</button>
-      </div>
-    </div>
-  </section>
+  <section id="call" class="view" hidden></section>
+  <section id="settings" class="view" hidden></section>
 </main>
 
-<nav class="tabs" id="tabs" hidden>
-  <a href="#leads" data-tab="leads" hidden><span>📇</span>Leads<b id="leads-badge" class="badge" hidden></b></a>
-  <a href="#live" data-tab="live"><span>🔔</span>Live<b id="live-badge" class="badge" hidden></b></a>
-  <a href="#calls" data-tab="calls"><span>📞</span>Calls</a>
-  <a href="#contacts" data-tab="contacts"><span>👥</span>Contacts</a>
-  <a href="#setup" data-tab="setup"><span>⚙️</span>Setup</a>
+<nav class="tabs" id="tabs" aria-label="Main" hidden>
+  <a href="#calls" data-tab="calls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg>Calls<b id="badge" class="badge" hidden></b></a>
+  <a href="#settings" data-tab="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Settings</a>
 </nav>
 
 <div id="toast" class="toast" role="status" hidden></div>
-
-<template id="t-screen">
-  <article class="card screen">
-    <p class="eyebrow">Call for you right now</p>
-    <h2 class="who"></h2>
-    <p class="says muted"></p>
-    <p class="about"></p>
-    <p class="number muted"></p>
-    <div class="timer"><div class="bar"></div><span class="left"></span></div>
-    <p class="status"></p>
-    <div class="actions">
-      <button class="take primary" data-d="put_through">📞 Take it myself</button>
-      <div class="row2">
-        <button data-d="message">📩 Message</button>
-        <button data-d="decline">🚫 Decline</button>
-      </div>
-    </div>
-  </article>
-</template>
-
-<template id="t-lead">
-  <article class="card lead">
-    <h2 class="lead-title"></h2>
-    <p class="lead-lines"></p>
-    <p class="lead-status"></p>
-    <div class="row2">
-      <button data-a="cb">📞 Called back</button>
-      <button data-a="nl">🚫 Not a lead</button>
-    </div>
-    <p class="lead-hint muted small" hidden></p>
-  </article>
-</template>
-
 <script src="/app/static/app.js" defer></script>
 </body>
 </html>

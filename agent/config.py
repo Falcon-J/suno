@@ -50,7 +50,7 @@ def transfer_tool(owner_phone: str) -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 def ask_owner_tool(base_url: str, token: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Custom function: Suno asks the owner on Telegram, mid-call, what to do with this caller.
+    """Custom function: Suno asks the owner in the app, mid-call, what to do with this caller.
 
     Our backend answers within ~7 s with the owner's decision or "waiting" (Bolna tools must
     answer within ~10 s), so Suno keeps the caller company and asks again.

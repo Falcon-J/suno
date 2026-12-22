@@ -5,7 +5,6 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 COPY agent ./agent
-COPY contacts.example.yaml ./contacts.example.yaml
 RUN useradd -m suno && mkdir -p /data && chown suno /data
 USER suno
 ENV DATABASE_URL=sqlite:////data/suno.db

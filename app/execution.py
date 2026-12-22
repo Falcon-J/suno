@@ -27,7 +27,8 @@ BUCKETS = ("put_through", "message", "ended")
 class CallSummary:
     execution_id: str
     status: str
-    from_number: str = ""
+    direction: str = ""  # inbound | outbound (a test call: Suno rang them)
+    from_number: str = ""  # whoever Suno was talking to
     caller_name: str = ""
     caller_org: str = ""
     bucket: str = ""
@@ -95,10 +96,18 @@ def parse_execution(payload: dict[str, Any]) -> CallSummary:
     except (TypeError, ValueError):
         duration = 0
 
+    direction = str(tel.get("call_type") or "").lower()
+    if direction not in ("inbound", "outbound"):
+        direction = ""
+    from_number = str(tel.get("from_number") or payload.get("user_number") or "")
+    if direction == "outbound":
+        from_number = str(tel.get("to_number") or payload.get("user_number") or "")
+
     return CallSummary(
         execution_id=str(payload.get("id") or payload.get("execution_id") or ""),
         status=str(payload.get("status") or ""),
-        from_number=str(tel.get("from_number") or payload.get("user_number") or ""),
+        direction=direction,
+        from_number=from_number,
         caller_name=_value(ex.get("caller_name"), "subjective"),
         caller_org=_value(ex.get("caller_org"), "subjective"),
         bucket=_normalize_bucket(_value(ex.get("call_bucket")), transferred),

@@ -1,12 +1,11 @@
 // Suno service worker: makes the app installable, opens instantly, and focuses it from a call alert.
 // It never caches /api: live calls and the call log are always fresh.
-const CACHE = "suno-shell-v3";
+const CACHE = "suno-shell-v4";
 const SHELL = [
   "/app/",
   "/app/static/app.css",
   "/app/static/app.js",
   "/app/static/icon-192.png",
-  "/app/static/manifest.webmanifest",
 ];
 
 self.addEventListener("install", (e) => {
@@ -25,7 +24,7 @@ self.addEventListener("activate", (e) => {
 // Network first, so a deploy shows up right away; the cache is only for when you're offline.
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
-  if (e.request.method !== "GET" || url.origin !== location.origin || !url.pathname.startsWith("/app/")) return;
+  if (e.request.method !== "GET" || url.origin !== location.origin || !url.pathname.startsWith("/app/") || url.search) return;
   e.respondWith(
     fetch(e.request)
       .then((res) => {
@@ -48,7 +47,7 @@ self.addEventListener("push", (e) => {
   } catch (_) {}
   let title, opts;
   if (msg.type === "screen") {
-    title = "🔔 " + (msg.who || "Someone is calling") + (msg.vip ? " ⭐" : "");
+    title = (msg.who || "Someone") + (msg.vip ? " (VIP)" : "") + " is calling";
     opts = {
       body: (msg.about ? msg.about + "\n" : "") + "Suno takes a message in " + (msg.timeout_s || 25) + "s",
       tag: "screen-" + msg.id,
@@ -56,85 +55,54 @@ self.addEventListener("push", (e) => {
       requireInteraction: true,
       vibrate: [400, 150, 400, 150, 400, 150, 400],
       actions: [
-        { action: "put_through", title: "📞 Take it" },
-        { action: "message", title: "📩 Message" },
+        { action: "put_through", title: "Take it" },
+        { action: "message", title: "Get a message" },
       ],
-      data: { screen_id: msg.id, url: "/app/#live" },
+      data: { path: "/push/decide", key: "decision", id: msg.id, url: "/app/#calls" },
     };
-  } else if (msg.type === "lead") {
-    // The broker pilot's after-call card: the title is the brief's first line, the body the rest.
-    title = msg.title || "📞 Naya lead";
+  } else if (msg.type === "lead" || msg.type === "summary") {
+    title = msg.title;
     opts = {
       body: msg.body || "",
-      tag: "lead-" + msg.id,
+      tag: "call-" + msg.id,
       renotify: true,
       vibrate: [300, 150, 300],
-      actions: [
-        { action: "cb", title: "📞 Called back" },
-        { action: "nl", title: "🚫 Not a lead" },
-      ],
-      data: { lead_id: msg.id, url: "/app/#leads" },
+      actions: [{ action: "called_back", title: "Called back" }],
+      data: { path: "/push/handled", key: "action", id: msg.id, url: "/app/#call/" + encodeURIComponent(msg.id) },
     };
-  } else if (msg.type === "summary") {
-    title = msg.title || "📩 New message";
-    opts = { body: msg.body || "", tag: "call-" + msg.execution_id, data: { url: "/app/#call/" + encodeURIComponent(msg.execution_id || "") } };
+    if (msg.type === "lead") opts.actions.push({ action: "not_a_lead", title: "Not a lead" });
   } else {
     title = msg.title || "Suno";
-    opts = { body: msg.body || "", data: { url: "/app/#live" } };
+    opts = { body: msg.body || "", data: { url: "/app/" } };
   }
   opts.icon = "/app/static/icon-192.png";
   opts.badge = "/app/static/icon-192.png";
   e.waitUntil(self.registration.showNotification(title, opts));
 });
 
-async function decideFromNotification(screenId, decision) {
+/** A button on the notification: tell the server, then say what happened in its place. */
+async function act(data, action, tag) {
   const sub = await self.registration.pushManager.getSubscription();
-  if (!sub) return false;
-  const res = await fetch("/push/decide", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ endpoint: sub.endpoint, screen_id: screenId, decision }),
-  });
-  const out = await res.json().catch(() => ({}));
-  await self.registration.showNotification("Suno", {
-    body: res.ok ? out.toast : "Couldn't reach Suno. Open the app to decide.",
-    tag: "screen-" + screenId,
-    icon: "/app/static/icon-192.png",
-    silent: true,
-  });
-  return res.ok;
-}
-
-async function leadFromNotification(leadId, action) {
-  const sub = await self.registration.pushManager.getSubscription();
-  if (!sub) return false;
-  const res = await fetch("/push/lead", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ endpoint: sub.endpoint, lead_id: leadId, action }),
-  });
-  const out = await res.json().catch(() => ({}));
-  await self.registration.showNotification("Suno", {
-    body: res.ok ? out.toast : "Couldn't reach Suno. Open the app to mark this lead.",
-    tag: "lead-" + leadId,
-    icon: "/app/static/icon-192.png",
-    silent: true,
-  });
-  return res.ok;
+  let body = "Couldn't reach Suno. Open the app instead.";
+  try {
+    const res = await fetch(data.path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint: sub.endpoint, id: data.id, [data.key]: action }),
+    });
+    if (res.ok) body = (await res.json()).toast;
+  } catch (_) {}
+  await self.registration.showNotification("Suno", { body, tag, icon: "/app/static/icon-192.png", silent: true, data: { url: data.url } });
 }
 
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
   const data = e.notification.data || {};
-  if ((e.action === "cb" || e.action === "nl") && data.lead_id) {
-    e.waitUntil(leadFromNotification(data.lead_id, e.action));
+  if (e.action && data.path) {
+    e.waitUntil(act(data, e.action, e.notification.tag));
     return;
   }
-  if ((e.action === "put_through" || e.action === "message") && data.screen_id) {
-    e.waitUntil(decideFromNotification(data.screen_id, e.action));
-    return;
-  }
-  const target = data.url || "/app/#live";
+  const target = data.url || "/app/";
   e.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((wins) => {
       for (const w of wins) {

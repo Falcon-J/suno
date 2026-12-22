@@ -3,8 +3,7 @@
 No live tools, no transfer and no caller lookup: the agent asks five questions, ends the call, and
 the six "Lead" extractions below become the card in the Suno app (app/leads.py).
 
-The pilot keeps the voice the agent already has on Bolna. `setup_agent update` in broker mode reads
-the agent's current synthesizer and keeps it, so a push from this repo never changes the voice.
+agent/build.py keeps the voice the agent already has on Bolna, so a push from this repo never changes it.
 """
 
 import copy
@@ -19,10 +18,10 @@ WELCOME = (
     "Aapki details le leti hoon, sir baad mein khud call karenge."
 )
 
-# Only used when creating a new agent with no voice set. Set TTS_* in .env to the pilot's female voice.
+# Only used for a new agent, or one switching to leads. The prompt speaks in the feminine, so the voice does too.
 DEFAULT_SYNTHESIZER: dict[str, Any] = {
     "provider": "sarvam",
-    "provider_config": {"model": "bulbul:v3", "voice": "Ashutosh", "voice_id": "ashutosh", "language": "hi"},
+    "provider_config": {"model": "bulbul:v3", "voice": "Ishita", "voice_id": "ishita", "language": "hi"},
     "stream": True,
     "buffer_size": 200,
     "audio_format": "wav",

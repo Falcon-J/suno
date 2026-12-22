@@ -9,7 +9,7 @@ Two ways that silently breaks a live call, both seen on real Suno calls:
 2. A lookup/user_data variable only reaches tool params if the prompt mentions `{name}`;
    otherwise the placeholder is never filled.
 
-This is the check I'd like Bolna to run on save. Until then, /sync runs it.
+This is the check I'd like Bolna to run on save. Until then, agent/build.py runs it before every push.
 """
 
 import re

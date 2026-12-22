@@ -2,7 +2,7 @@
 
 A finished call becomes one of:
 - a Lead: a card in the Suno app, pushed to the broker's phone, with Called back and Not a lead buttons;
-- Spam or No conversation: no card, only a row in the no-card log for the daily report.
+- Spam or No conversation: no card, only a count of what was left out.
 
 The card is built from the "Lead" extractions. The caller's number always comes from the payload
 (telephony_data.from_number), never from the transcript.
@@ -25,11 +25,6 @@ NO_CONVERSATION = "No conversation"
 # Bolna says these when nobody picked up, so there is nothing to put on a card.
 NO_CALL_REASONS = {"no-answer", "busy", "failed"}
 
-# Taps on the card: cb:<lead_id> and nl:<lead_id>, as in the brief.
-ACTIONS = {"cb": "called_back", "nl": "not_a_lead"}
-
-HINT = "Call karne ke baad Called back dabaiye, tabhi pata chalega lead ka kya hua. Kaam ka nahi laga toh Not a lead."
-
 
 @dataclass
 class LeadCard:
@@ -41,11 +36,6 @@ class LeadCard:
     area: str = ""
     budget: str = ""
     callback_time: str = ""
-
-    @classmethod
-    def from_row(cls, row: Any) -> "LeadCard":
-        """From a stored app.db.Lead row."""
-        return cls(**{name: getattr(row, name) for name in cls.__dataclass_fields__})
 
 
 def _clean(text: str) -> str:
@@ -132,5 +122,12 @@ def card_lines(card: LeadCard) -> list[str]:
     ]
 
 
-def card_text(card: LeadCard) -> str:
-    return "\n".join(card_lines(card))
+def card_facts(card: LeadCard) -> list[tuple[str, str]]:
+    """The same card as label and value pairs, for the call's page in the app."""
+    return [tuple(line.split(": ", 1)) for line in card_lines(card)[1:]]
+
+
+def card_summary(card: LeadCard) -> str:
+    """One line for the list of calls: 'Buy, Whitefield, 80 lakh. Call back kal subah.'"""
+    what = ", ".join(x for x in (card.requirement, card.area, card.budget) if x) or "No details given"
+    return f"{what}." + (f" Call back {card.callback_time}." if card.callback_time else "")

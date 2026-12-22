@@ -15,7 +15,7 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: ruff check . && ruff format --check .
       - run: pytest -q
-      - run: python -m agent.setup_agent show > /dev/null
+      - run: python -m agent.build screener > /dev/null && python -m agent.build broker > /dev/null
   docker:
     runs-on: ubuntu-latest
     steps:

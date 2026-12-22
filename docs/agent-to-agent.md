@@ -20,7 +20,7 @@ It's written from both sides on purpose. Suno is the receiver. A Bolna customer'
 - **Short, complete sentences** and two sentences a turn at most, so a machine on the other end can parse each turn on its own (problems 3 and 6).
 - **One closing line, then hang up.** `hangup_after_LLMCall` with a cancellation prompt that ends the call right after "I'll pass it on" or "Have a good day" (problem 4).
 - **Explicit rule for menus:** "If they ask you to press a key or navigate a menu, say you can't and offer to take a message" (problem 5).
-- **The `caller_is_ai` extraction** tags every call, so the Telegram summary says "(AI agent)" and we can measure how often this happens.
+- **The `caller_is_ai` extraction** tags every call, so the call summary says "(AI agent)" and we can measure how often this happens.
 - **Read-back:** for messages, Suno repeats the details in one sentence. A caller agent that missed something gets a second chance to correct it (problem 6).
 
 ## What a calling agent (a Bolna customer's) could do
