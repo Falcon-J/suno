@@ -1,158 +1,185 @@
-"""Suno's backend. Bolna calls two endpoints:
+"""Suno's backend. Bolna calls three endpoints, each with a token that says whose call it is:
 
-- GET  /lookup   at call start, with the caller's number, so the agent knows who is calling.
-- POST /webhook  on every status change of a call; on `completed` we store it and send a summary.
+- GET  /lookup           at call start, with the caller's number, so the agent knows who is calling;
+- POST /tools/ask_owner  during the call, to ask the owner what to do (app/screening.py);
+- POST /webhook          on every status change. A completed call lands in the app and rings the phone.
+                         (Also served at /webhooks/bolna, for agents already pointing there.)
+
+The app people use, and its API, are in app/web.py.
 """
 
-import hmac
-import html
 import logging
-import re
-from contextlib import asynccontextmanager
+import time
 from datetime import timedelta
 from typing import Annotated, Any
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import sessionmaker
 
+from app.accounts import Vault, ensure_operator
 from app.caller_vars import caller_vars
 from app.config import Settings, get_settings
-from app.contacts import ContactBook
-from app.db import Call, WebhookEvent, make_sessionmaker, utcnow
+from app.contacts import Contact, normalize_number
+from app.db import Account, Call, Person, Screen, WebhookEvent, make_sessionmaker, utcnow
 from app.execution import TERMINAL_STATUSES, CallSummary, parse_execution
-from app.notify import Notifier, format_summary, summary_buttons
+from app.leads import LEAD, LeadCard, card_lines, parse_lead
+from app.numbers import Numbers
+from app.push import Pusher
 from app.screening import Screener, screen_key
-from app.telegram_bot import COMMANDS, DESCRIPTION, SHORT_DESCRIPTION, TelegramCommands
+from app.web import bearer, client_ip, mount_static, web_router
 
 log = logging.getLogger("suno")
 
 # A summary claimed this long ago without being confirmed sent can be claimed again.
 STALE_CLAIM = timedelta(minutes=5)
+# The app asks for news every few seconds, so this recent means it's on screen somewhere.
+APP_OPEN_S = 10
+# A call never runs longer than this (call_terminate in agent/config.py, plus some room).
+ONE_CALL = timedelta(minutes=4)
 
 
-def _token_ok(given: str | None, expected: str) -> bool:
-    if not expected:  # not configured: open (local dev only)
-        return True
-    return bool(given) and hmac.compare_digest(given, expected)
+def _push_subject(base_url: str) -> str:
+    """Push services want a way to reach whoever runs the server: the server's own https URL works."""
+    return base_url if base_url.startswith("https://") else "mailto:suno@example.com"
 
 
-def _bearer(authorization: str | None) -> str | None:
-    if authorization and authorization.lower().startswith("bearer "):
-        return authorization[7:].strip()
-    return None
+def find_person(sessions: sessionmaker, account: Account, number: str) -> Contact | None:
+    with sessions() as s:
+        row = s.get(Person, (account.id, normalize_number(number)))
+    return Contact(name=row.name, number=row.number, relation=row.kind, vip=row.kind == "vip") if row else None
 
 
 def create_app(
     settings: Settings | None = None,
-    notifier: Notifier | None = None,
-    contacts: ContactBook | None = None,
     sessions: sessionmaker | None = None,
-    commands: TelegramCommands | None = None,
+    pusher: Pusher | None = None,
+    numbers: Numbers | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
-    notifier = notifier or Notifier(settings.telegram_bot_token, settings.telegram_chat_id)
-    contacts = contacts if contacts is not None else ContactBook.from_file(settings.contacts_file)
     sessions = sessions or make_sessionmaker(settings.database_url)
-
-    commands = commands or TelegramCommands(settings, sessions, contacts)
-    screener = Screener(
+    ensure_operator(settings, sessions)
+    pusher = pusher or Pusher(
         sessions,
-        send=lambda text, buttons: notifier.send_message(text, buttons=buttons),
-        edit=notifier.edit_message,
-        wait_s=settings.screen_wait_s,
-        timeout_s=settings.screen_timeout_s,
+        private_pem=settings.vapid_private_key,
+        subject=settings.vapid_subject or _push_subject(settings.base_url),
     )
+    numbers = numbers or Numbers(settings, Vault(settings.secret))
+    app_seen: dict[int, float] = {}  # account id -> when its app last asked for news
 
-    @asynccontextmanager
-    async def lifespan(_app: FastAPI):
-        # Point the Telegram bot at this deployment, so commands work without any manual setup.
-        if notifier.enabled and not settings.base_url.startswith("http://localhost"):
-            try:
-                notifier.set_webhook(f"{settings.base_url}/telegram", settings.telegram_secret)
-                notifier.configure_bot(COMMANDS, DESCRIPTION, SHORT_DESCRIPTION)
-            except Exception as err:  # never block startup on Telegram
-                log.warning("could not register Telegram webhook: %s", err)
-        yield
+    def ring(row: Screen) -> bool:
+        """Ring the owner's phones. True if they can answer, from an alert or because the app is open."""
+        try:
+            reached = pusher.notify(
+                row.account_id,
+                {
+                    "type": "screen",
+                    "id": row.id,
+                    "who": row.known_as or row.who or "Unknown caller",
+                    "about": row.about,
+                    "vip": row.vip,
+                    "timeout_s": settings.screen_timeout_s,
+                },
+                ttl=int(settings.screen_timeout_s),
+            )
+        except Exception:  # an alert failing must never break the call
+            log.exception("could not ring account %s", row.account_id)
+            reached = 0
+        return bool(reached) or time.monotonic() - app_seen.get(row.account_id, -APP_OPEN_S) < APP_OPEN_S
 
-    app = FastAPI(title="Suno", version="1.1.0", lifespan=lifespan)
-    app.state.settings = settings
-    app.state.contacts = contacts
+    screener = Screener(sessions, ring=ring, wait_s=settings.screen_wait_s, timeout_s=settings.screen_timeout_s)
 
-    def db() -> Session:
+    app = FastAPI(title="Suno", version="2.0.0")
+
+    def by_token(column: Any, token: str | None) -> Account:
+        """Whose call this is. The tokens are long and random, so finding the row is the check."""
         with sessions() as s:
-            yield s
+            account = s.scalars(select(Account).where(column == token)).first() if token else None
+        if account is None:
+            raise HTTPException(401, "bad token")
+        return account
 
-    DB = Annotated[Session, Depends(db)]
-
-    find_contact = commands.find_contact  # one lookup for calls and Telegram: saved contacts win over the file
+    def already_on_a_call(account: Account, number: str, execution_id: str) -> bool:
+        """Nobody can call twice at once: a second call from the same number is Suno's transfer coming back."""
+        if not (number and execution_id):
+            return False
+        with sessions() as s:
+            row = s.scalars(
+                select(Call.execution_id)
+                .where(Call.account_id == account.id, Call.direction == "inbound", Call.execution_id != execution_id)
+                .where(Call.from_number == number, Call.status.not_in(TERMINAL_STATUSES | {"call-disconnected"}))
+                .where(Call.created_at >= utcnow() - ONE_CALL)
+            ).first()
+        return row is not None
 
     @app.get("/health")
     def health() -> dict[str, Any]:
-        return {"ok": True, "contacts": len(contacts)}
+        return {"ok": True}
 
     # ---------- call start ----------
 
     @app.get("/lookup")
     def lookup(
         contact_number: str = Query(""),
-        agent_id: str = Query(""),
         execution_id: str = Query(""),
         authorization: Annotated[str | None, Header()] = None,
     ) -> dict[str, str]:
         """Bolna's inbound caller lookup. Every key we return becomes a prompt variable.
 
-        Must answer well under Bolna's timeout, so it only reads the in-memory contact book.
+        Must answer well under Bolna's timeout, so it only reads the database by key.
         Unknown callers get explicit defaults instead of a 404, so the prompt never sees NULL.
         """
-        if not _token_ok(_bearer(authorization), settings.lookup_token):
-            raise HTTPException(401, "bad token")
-        c = find_contact(contact_number)
-        log.info("lookup %s execution=%s known=%s", contact_number[-4:], execution_id, bool(c))
-        return caller_vars(c, commands.quiet_window(), number=contact_number, screening=commands.screening())
+        account = by_token(Account.lookup_token, bearer(authorization))
+        number = normalize_number(contact_number)
+        check = numbers.is_check(account, number)
+        returned = (
+            number == account.number != ""  # the call came from Suno's own number
+            or screener.just_tried(account.id)
+            or already_on_a_call(account, number, execution_id)
+        )
+        if number in (account.phone, account.number):
+            contact_number = ""  # the carrier replaced the caller's number when forwarding
+        known = find_person(sessions, account, contact_number)
+        log.info("lookup account=%s execution=%s known=%s", account.id, execution_id, bool(known))
+        return caller_vars(
+            None if check else known,
+            account.quiet_hours,
+            number=contact_number,
+            screening=account.screening,
+            questions=account.questions,
+            returned=returned and not check,
+            check=check,
+        )
 
-    def _check_source(request: Request) -> None:
-        allow = settings.allowed_webhook_ips
-        if allow:
-            # Render's proxy appends the real client IP; the leftmost entry is whatever the client sent.
-            client_ip = (request.headers.get("x-forwarded-for") or "").split(",")[-1].strip() or (
-                request.client.host if request.client else ""
-            )
-            if client_ip not in allow:
-                raise HTTPException(403, "ip not allowed")
-
-    # ---------- during the call: live screening ----------
+    # ---------- during the call ----------
 
     @app.post("/tools/ask_owner")
     async def ask_owner(request: Request, token: str | None = Query(None)) -> dict[str, str]:
-        """Bolna custom function. Asks the owner on Telegram and returns their decision,
-        or "waiting" after a few seconds so the tool call never hits Bolna's timeout."""
-        if not _token_ok(token, settings.webhook_token):
-            raise HTTPException(401, "bad token")
+        """Bolna custom function. Returns the owner's decision, or "waiting" after a few seconds so the
+        tool call never hits Bolna's timeout."""
         # No IP allowlist here: Bolna's published IPs are for execution webhooks, and tool calls
         # come from other addresses (seen live: every ask_owner got "ip not allowed"). The token guards it.
+        account = await run_in_threadpool(by_token, Account.hook_token, token)
         try:
             body = await request.json()
         except ValueError:
             body = {}
-        if not isinstance(body, dict):
-            body = {}
-        args = {**dict(request.query_params), **body}
+        args = {**dict(request.query_params), **(body if isinstance(body, dict) else {})}
 
         def arg(name: str) -> str:
             value = str(args.get(name) or "").strip()
             return "" if value.startswith("%(") else value  # an unfilled Bolna placeholder
 
-        number = arg("caller_number")
-        if number == "unknown":
-            number = ""
-        known = find_contact(number) if number else None
-        key = screen_key(arg("call_sid"), arg("execution_id"), number, arg("who"))
-        log.info("ask_owner key=%s who=%r number=%s", key, arg("who"), number[-4:])
+        number = "" if arg("caller_number") == "unknown" else arg("caller_number")
+        known = await run_in_threadpool(find_person, sessions, account, number) if number else None
+        key = screen_key(account.id, arg("call_sid"), arg("execution_id"), number, arg("who"))
+        if await run_in_threadpool(screener.just_tried, account.id, key):
+            return screener.answer("returned")
         return await run_in_threadpool(
             screener.ask,
+            account.id,
             key,
             arg("who"),
             arg("about"),
@@ -163,171 +190,121 @@ def create_app(
 
     # ---------- call end ----------
 
-    def _send_summary(execution_id: str) -> None:
-        """Send the Telegram line at most once per call, even if Bolna retries the webhook."""
+    def _alert(account: Account, call: Call) -> dict[str, Any] | None:
+        """What to push for a finished call, or None when it isn't worth a buzz."""
+        if call.lead is not None:
+            if call.lead.get("outcome") != LEAD:
+                return None
+            lines = card_lines(LeadCard(**call.lead))
+            return {"type": "lead", "id": call.execution_id, "title": lines[0], "body": "\n".join(lines[1:])}
+        if call.is_check or call.bucket == "ended":  # turned away: it's in the app, no buzz
+            return None
+        known = find_person(sessions, account, call.from_number)
+        who = known.name if known else call.caller_name or call.from_number or "Unknown caller"
+        if call.caller_org and not known:
+            who += f", {call.caller_org}"
+        title = "Put through" if call.bucket == "put_through" else "New message"
+        return {
+            "type": "summary",
+            "id": call.execution_id,
+            "title": f"{title}: {who}",
+            "body": " ".join(x for x in (call.reason, call.details) if x) or "No reason given",
+        }
+
+    def _notify(account: Account, execution_id: str) -> None:
+        """Ring the owner's phones at most once per call, even if Bolna retries the webhook."""
         with sessions() as s:
             now = utcnow()
             claimed = s.execute(
                 update(Call)
-                .where(Call.execution_id == execution_id)
+                .where(Call.execution_id == execution_id, Call.account_id == account.id)
                 .where((Call.notified_at.is_(None)) | (Call.notified_at < now - STALE_CLAIM))
+                .where(Call.direction != "outbound")
                 .values(notified_at=now)
             ).rowcount
             s.commit()
             if not claimed:
                 return
-            call = s.get(Call, execution_id)
-            summary = CallSummary(**{k: getattr(call, k) for k in CallSummary.__dataclass_fields__ if hasattr(call, k)})
-            known = find_contact(call.from_number)
-            ok = False
+            message = _alert(account, s.get(Call, execution_id))
+            if message is None:
+                return
+            sent = 0
             try:
-                ok = notifier.send(
-                    format_summary(summary, known.name if known else ""),
-                    silent=summary.bucket == "ended",
-                    buttons=summary_buttons(summary),
-                )
+                urgency = "high" if message["type"] == "lead" else "normal"
+                sent = pusher.notify(account.id, message, ttl=24 * 3600, urgency=urgency)
             finally:
-                if not ok:  # release the claim so a later retry can send it
-                    call.notified_at = None
+                if not sent and pusher.count(account.id):  # phones are set up but none got it: let a retry try again
+                    s.execute(update(Call).where(Call.execution_id == execution_id).values(notified_at=None))
                     s.commit()
 
-    @app.post("/webhook")
-    async def webhook(
-        request: Request,
-        background: BackgroundTasks,
-        s: DB,
-        token: str | None = Query(None),
-    ) -> dict[str, Any]:
-        if not _token_ok(token, settings.webhook_token):
-            raise HTTPException(401, "bad token")
-        _check_source(request)
+    def _record(account: Account, payload: dict[str, Any], summary: CallSummary) -> dict[str, Any]:
+        with sessions() as s:
+            call = s.get(Call, summary.execution_id)
+            if call is not None and call.account_id != account.id:
+                raise HTTPException(404, "no such call")
 
+            # 1. Dedupe: the same (execution, status) is processed once.
+            s.add(
+                WebhookEvent(
+                    account_id=account.id, execution_id=summary.execution_id, status=summary.status, payload=payload
+                )
+            )
+            try:
+                s.flush()
+            except IntegrityError:
+                s.rollback()
+                return {"ok": True, "duplicate": True}
+
+            # 2. Upsert the call. Statuses can arrive out of order; never go back from a final one.
+            if call is None:
+                check = summary.direction != "outbound" and numbers.is_check(account, summary.from_number)
+                call = Call(execution_id=summary.execution_id, account_id=account.id, status="", is_check=check)
+                s.add(call)
+            if not (call.status in TERMINAL_STATUSES and summary.status not in TERMINAL_STATUSES):
+                call.status = summary.status
+            if not summary.direction and account.number:
+                to = str((payload.get("telephony_data") or {}).get("to_number") or "")
+                summary.direction = "inbound" if normalize_number(to) == account.number else ""
+            for name in CallSummary.__dataclass_fields__:
+                if name in ("execution_id", "status", "extras"):
+                    continue
+                value = getattr(summary, name)
+                if value not in ("", 0, False, None):
+                    setattr(call, name, value)
+            if account.kind == "broker" and summary.status == "completed" and call.direction != "outbound":
+                call.lead = vars(parse_lead(payload))
+            s.commit()
+        return {"ok": True}
+
+    @app.post("/webhook")
+    @app.post("/webhooks/bolna")
+    async def webhook(request: Request, background: BackgroundTasks, token: str | None = Query(None)) -> dict[str, Any]:
+        account = await run_in_threadpool(by_token, Account.hook_token, token)
+        if settings.allowed_webhook_ips and client_ip(request) not in settings.allowed_webhook_ips:
+            raise HTTPException(403, "ip not allowed")
         try:
             payload = await request.json()
         except ValueError:
             raise HTTPException(400, "body must be JSON") from None
         if not isinstance(payload, dict):
             raise HTTPException(400, "body must be a JSON object")
-
         summary = parse_execution(payload)
         if not summary.execution_id or not summary.status:
             raise HTTPException(422, "missing id or status")
-
-        # 1. Dedupe: the same (execution, status) is processed once.
-        s.add(WebhookEvent(execution_id=summary.execution_id, status=summary.status, payload=payload))
-        try:
-            s.flush()
-        except IntegrityError:
-            s.rollback()
-            if summary.status == "completed":  # a retry may be what finally gets the summary out
-                background.add_task(_send_summary, summary.execution_id)
-            return {"ok": True, "duplicate": True}
-
-        # 2. Upsert the call. Statuses can arrive out of order; never go back from a final one.
-        call = s.get(Call, summary.execution_id)
-        if call is None:
-            call = Call(execution_id=summary.execution_id)
-            s.add(call)
-        if not (call.status in TERMINAL_STATUSES and summary.status not in TERMINAL_STATUSES):
-            call.status = summary.status
-        for name in CallSummary.__dataclass_fields__:
-            if name in ("execution_id", "status", "extras"):
-                continue
-            value = getattr(summary, name)
-            if value not in ("", 0, False, None):
-                setattr(call, name, value)
-        s.commit()
-
-        # 3. Only a completed call has transcript, recording and extractions. Reply fast, send later.
+        result = await run_in_threadpool(_record, account, payload, summary)
+        # Only a completed call has a transcript and extractions. Reply fast, ring the phone after. A repeat
+        # delivery comes here too: it may be what finally gets the alert out.
         if summary.status == "completed":
-            background.add_task(_send_summary, summary.execution_id)
-        return {"ok": True}
+            background.add_task(_notify, account, summary.execution_id)
+        return result
 
-    # ---------- Telegram control ----------
-
-    SLOW = {"/sync": "⏳ Syncing with Bolna…", "/setup": "⏳ Creating your agent…", "/trace": "⏳ Reading the call…"}
-
-    def _run_command(text: str) -> None:
-        """Every command gets a reply, even when something breaks."""
-        cmd = (text or "").strip().split(" ")[0].split("@")[0].lower()
-        if cmd in SLOW:
-            notifier.send(SLOW[cmd], silent=True)
-        try:
-            reply = commands.handle(text)
-        except Exception as err:  # handle() catches command errors; this is the last net
-            log.exception("command failed")
-            reply = f"⚠️ Something went wrong: {type(err).__name__}"
-        if not notifier.send(reply[:4000]):
-            # Usually Telegram rejecting the HTML; send it as plain text instead.
-            plain = re.sub(r"<[^>]+>", "", reply)
-            notifier.send(html.unescape(plain)[:4000] or "Done.")
-
-    @app.post("/telegram")
-    async def telegram(
-        request: Request,
-        background: BackgroundTasks,
-        secret: Annotated[str | None, Header(alias="X-Telegram-Bot-Api-Secret-Token")] = None,
-    ) -> dict[str, bool]:
-        if not settings.telegram_bot_token or not _token_ok(secret, settings.telegram_secret):
-            raise HTTPException(401, "bad secret")
-        update_ = await request.json()
-        cb = update_.get("callback_query")
-        if cb:  # a button under a call summary, or a live screening question
-            if str((cb.get("from") or {}).get("id", "")) == str(settings.telegram_chat_id):
-                data = cb.get("data", "")
-                if data.startswith("scr:"):
-                    # Decide right here, not in the background: the caller is on hold.
-                    _, code, screen_id = (data.split(":") + ["", ""])[:3]
-                    toast = await run_in_threadpool(
-                        screener.decide, int(screen_id) if screen_id.isdigit() else -1, code
-                    )
-                    background.add_task(notifier.answer_callback, cb["id"], toast)
-                else:
-                    background.add_task(lambda: notifier.answer_callback(cb["id"], commands.handle_callback(data)))
-            return {"ok": True}
-        msg = update_.get("message") or update_.get("edited_message") or {}
-        chat_id = str((msg.get("chat") or {}).get("id", ""))
-        if chat_id != str(settings.telegram_chat_id):  # only the owner can control Suno
-            log.info("ignoring Telegram message from chat %s", chat_id)
-            return {"ok": True}
-        background.add_task(_run_command, msg.get("text") or "")
-        return {"ok": True}
-
-    # ---------- read API ----------
-
-    @app.get("/calls")
-    def list_calls(
-        s: DB,
-        authorization: Annotated[str | None, Header()] = None,
-        limit: int = Query(50, ge=1, le=200),
-    ) -> list[dict[str, Any]]:
-        if not _token_ok(_bearer(authorization), settings.api_token):
-            raise HTTPException(401, "bad token")
-        rows = s.scalars(select(Call).order_by(Call.created_at.desc()).limit(limit)).all()
-        return [
-            {
-                "execution_id": c.execution_id,
-                "status": c.status,
-                "from_number": c.from_number,
-                "caller_name": c.caller_name,
-                "caller_org": c.caller_org,
-                "bucket": c.bucket,
-                "reason": c.reason,
-                "urgency": c.urgency,
-                "callback_number": c.callback_number,
-                "caller_is_ai": c.caller_is_ai,
-                "transferred": c.transferred,
-                "duration_s": c.duration_s,
-                "notified": c.notified_at is not None,
-                "created_at": c.created_at.isoformat(),
-            }
-            for c in rows
-        ]
-
+    app.include_router(web_router(settings, sessions, numbers, screener, pusher, app_seen))
+    mount_static(app)
     return app
 
 
 def get_app() -> FastAPI:
     """Entry point for uvicorn: `uvicorn app.main:get_app --factory`."""
     logging.basicConfig(level=logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     return create_app()

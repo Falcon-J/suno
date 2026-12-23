@@ -4,7 +4,6 @@ services:
     env_file: .env
     ports: ["8000:8000"]
     volumes:
-      - ./contacts.yaml:/app/contacts.yaml:ro
       - suno-data:/data
 volumes:
   suno-data:

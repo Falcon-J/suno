@@ -6,7 +6,9 @@ import httpx
 
 
 class BolnaError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: int = 0):
+        super().__init__(message)
+        self.status = status  # 0 when Bolna couldn't be reached
 
 
 class Bolna:
@@ -20,9 +22,12 @@ class Bolna:
         )
 
     def _req(self, method: str, path: str, **kw: Any) -> Any:
-        r = self.client.request(method, path, **kw)
+        try:
+            r = self.client.request(method, path, **kw)
+        except httpx.HTTPError as err:
+            raise BolnaError(f"{method} {path}: {type(err).__name__}") from err
         if r.status_code >= 400:
-            raise BolnaError(f"{method} {path} -> {r.status_code}: {r.text[:500]}")
+            raise BolnaError(f"{method} {path} -> {r.status_code}: {r.text[:500]}", r.status_code)
         if not r.content:
             return None
         try:
@@ -44,6 +49,9 @@ class Bolna:
     def get_agent(self, agent_id: str) -> dict:
         return self._req("GET", f"/v2/agent/{agent_id}")
 
+    def delete_agent(self, agent_id: str) -> Any:
+        return self._req("DELETE", f"/v2/agent/{agent_id}")
+
     # extractions
     def bulk_create_dispositions(self, agent_id: str, dispositions: list[dict]) -> Any:
         return self._req("POST", "/dispositions/bulk", json={"agent_id": agent_id, "dispositions": dispositions})
@@ -64,6 +72,9 @@ class Bolna:
 
     def set_inbound_agent(self, agent_id: str, phone_number_id: str) -> Any:
         return self._req("POST", "/inbound/setup", json={"agent_id": agent_id, "phone_number_id": phone_number_id})
+
+    def unlink_inbound(self, phone_number_id: str) -> Any:
+        return self._req("POST", "/inbound/unlink", json={"phone_number_id": phone_number_id})
 
     # calls
     def make_call(self, agent_id: str, to: str, from_number: str | None = None, user_data: dict | None = None) -> dict:

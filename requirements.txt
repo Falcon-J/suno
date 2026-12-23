@@ -4,4 +4,5 @@ sqlalchemy>=2.0
 pydantic-settings>=2.4
 httpx>=0.27
 pyyaml>=6.0
-psycopg2-binary>=2.9
+psycopg[binary]>=3.2
+pywebpush>=2.0

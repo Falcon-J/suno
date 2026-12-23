@@ -1,5 +1,5 @@
 """Post-call extractions (Bolna dispositions). They run on every finished call and arrive in
-`extracted_data` on the webhook, which is what our Telegram summary is built from."""
+`extracted_data` on the webhook, which is what the call in the app is built from."""
 
 CATEGORY = "Suno"
 
@@ -53,6 +53,22 @@ DISPOSITIONS = [
         "name": "reason",
         "category": CATEGORY,
         "question": "In one short sentence (under 15 words), why did the caller call? Write it for the owner, e.g. 'Wants to confirm Friday 11 AM dental appointment.' If unclear, return an empty string. Write it in English, even if the call was in Hindi.",
+        "is_objective": False,
+        "is_subjective": True,
+        "subjective_type": "text",
+    },
+    {
+        "name": "details",
+        "category": CATEGORY,
+        "question": "What else did the caller say that the owner should know before calling back: answers to the assistant's questions, and when to call? One short sentence (under 20 words) in English, e.g. 'Whitefield, up to 35,000. Call after 7 pm.' Don't repeat the reason. If nothing else was said, return an empty string.",
+        "is_objective": False,
+        "is_subjective": True,
+        "subjective_type": "text",
+    },
+    {
+        "name": "unsure",
+        "category": CATEGORY,
+        "question": "Is there one important detail (a name, amount, date, place or number) that the transcript suggests was misheard, garbled or contradictory? If so, say it in one short sentence as the assistant, e.g. 'Not sure I caught the budget. It sounded like 35,000.' If everything important was clear, return an empty string. Most calls are clear.",
         "is_objective": False,
         "is_subjective": True,
         "subjective_type": "text",
