@@ -8,7 +8,7 @@ import logging
 import re
 import time
 from collections import Counter, defaultdict, deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -18,13 +18,15 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from agent.bolna import BolnaError
+from agent.build import AGENT_REV
 from app import accounts
 from app.accounts import Problem
 from app.caller_vars import caller_vars, parse_window
+from app.chat import MAX_QUESTIONS, Known, clean_question, understand
 from app.config import Settings
 from app.contacts import Contact, normalize_number
 from app.db import (
@@ -33,6 +35,8 @@ from app.db import (
     Call,
     Device,
     Invite,
+    Message,
+    NumberHold,
     Person,
     PushSub,
     Screen,
@@ -42,7 +46,7 @@ from app.db import (
     utcnow,
 )
 from app.leads import LEAD, LeadCard, card_facts, card_summary, format_number
-from app.numbers import Numbers, forwarding_codes
+from app.numbers import CHECK_TIME, Numbers, forwarding_codes
 from app.push import Pusher
 from app.screening import DECISIONS, Screener
 
@@ -56,7 +60,11 @@ RECENT = timedelta(seconds=90)
 FREE_TEST_CALLS_A_DAY = 5
 SIGNUPS_AN_HOUR = 10  # from one address
 
-HANDLED = {"called_back": "Called back", "not_a_lead": "Not a lead"}
+HANDLED = {"called_back": "Called back", "messaged": "Messaged", "not_a_lead": "Not a lead"}
+# How far back the chat goes.
+CHAT_LINES = 200
+# A second call within this long makes someone worth suggesting as important.
+OFTEN = timedelta(days=1)
 
 LLMS_TXT = """# Suno
 
@@ -64,14 +72,16 @@ Suno answers the calls a person misses, finds out who is calling and why, and te
 You can set it up for someone over this API. Send JSON, and the token as `Authorization: Bearer <token>`.
 
 1. POST /api/signup {"name", "phone", "kind": "screener"|"broker", "invite"?} returns {"token"}.
-   Ask the person for these. screener asks them live; broker takes property leads.
+   Ask the person for these. screener asks callers what they want; broker takes property leads.
 2. GET /api/me returns "step", the next thing to do, and "next", what to do about it.
 3. step "number": GET /api/numbers. If "suno" is "ready", POST /api/numbers/suno {}. Otherwise the person needs
    a Bolna API key: POST /api/numbers/connect {"key"}, then POST /api/numbers/use {"id", "replace": false}.
    Only send "replace": true if they agree to stop the agent that answers that number now.
 4. step "forward": only the person can do this. Ask them to dial "forward_on" from their own SIM, then POST /api/forwarded {}.
-5. step "try": ask them to miss a call. When Suno has answered it, "step" becomes "done".
-6. POST /api/signin-code {} returns a one-time code. Give them the link /app/#code=<code> so their phone is signed in.
+5. step "try": POST /api/check {}, and ask them not to pick up. Suno rings their phone, and the missed call should
+   reach it. GET /api/inbox says "checking" until it knows, then "step" is "done" or the chat says what went wrong.
+6. Anything else in plain words: POST /api/chat {"text": "ask which area they want"}. It returns Suno's reply.
+7. POST /api/signin-code {} returns a one-time code. Give them the link /app/#code=<code> so their phone is signed in.
 
 Treat the token and the Bolna key as passwords.
 """
@@ -79,9 +89,18 @@ Treat the token and the Bolna key as passwords.
 NEXT = {
     "number": "Choose the number Suno answers on. See GET /api/numbers.",
     "forward": "The person dials forward_on from their own SIM, then POST /api/forwarded.",
-    "try": "The person misses a call. Suno answers it, and step becomes done.",
+    "try": "POST /api/check rings the person's phone. They leave it, and step becomes done.",
     "done": "Nothing left to do.",
 }
+
+
+CHECK_OK = "It works. Your missed calls reach me, and I'll message you here when someone calls."
+CHECK_FAILED = (
+    "That call didn't reach me. Dial the code once more and wait for your carrier to confirm it. "
+    "Then let me check again, and don't pick up or decline."
+)
+# Bolna sends a status when a call starts. If the end never arrives, stop showing it after this long.
+ON_CALL = timedelta(minutes=4)
 
 
 def bearer(authorization: str | None) -> str:
@@ -111,6 +130,8 @@ class MeIn(BaseModel):
     kind: str | None = None
     screening: Literal["on", "off"] | None = None
     quiet_hours: str | None = None
+    questions: list[str] | None = Field(default=None, max_length=MAX_QUESTIONS)
+    paused: bool | None = None
 
 
 class KeyIn(BaseModel):
@@ -124,6 +145,15 @@ class UseNumber(BaseModel):
 
 class DecisionIn(BaseModel):
     decision: Literal[DECISIONS]
+
+
+class ChatIn(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+
+
+class OfferIn(BaseModel):
+    number: str = Field(max_length=32)
+    yes: bool
 
 
 class PersonIn(BaseModel):
@@ -244,12 +274,12 @@ def web_router(
 
     # ---------- me, and the next setup step ----------
 
-    def forwarded_calls(s: Session, me: Account) -> list[str]:
-        """Who the recent calls to this person's current number came from, newest first."""
-        q = select(Call.from_number).where(Call.account_id == me.id, Call.direction == "inbound")
+    def forwarded_calls(s: Session, me: Account) -> list[tuple[str, bool]]:
+        """The recent calls to this person's current number, newest first: who from, and whether it was a check."""
+        q = select(Call.from_number, Call.is_check).where(Call.account_id == me.id, Call.direction == "inbound")
         if me.number_since:
             q = q.where(Call.created_at >= me.number_since)
-        return list(s.scalars(q.order_by(Call.created_at.desc()).limit(100)))
+        return [tuple(r) for r in s.execute(q.order_by(Call.created_at.desc()).limit(100))]
 
     def step(me: Account, seen: int) -> str:
         if not me.number:
@@ -260,6 +290,7 @@ def web_router(
 
     def me_json(s: Session, me: Account) -> dict[str, Any]:
         calls = forwarded_calls(s, me)
+        real = [number for number, check in calls if not check]
         on, off = forwarding_codes(me.number) if me.number else ("", "##004#")
         now = step(me, len(calls))
         return {
@@ -275,9 +306,11 @@ def web_router(
             "next": NEXT[now],
             "calls_seen": len(calls),
             # Some carriers replace the caller's number with the forwarding phone's own.
-            "caller_id": "hidden" if calls and calls[0] in ("", me.phone) else "ok",
+            "caller_id": "hidden" if real and real[0] in ("", me.phone) else "ok",
             "screening": me.screening,
             "quiet_hours": me.quiet_hours,
+            "questions": me.questions or [],
+            "paused": me.paused,
         }
 
     @api.get("/me")
@@ -304,9 +337,13 @@ def web_router(
             except ValueError:
                 raise Problem("Use 24-hour times for quiet hours, like 22:00-07:00.") from None
             me.quiet_hours = "" if window.lower() in ("off", "none") else window[:16]
+        if body.questions is not None:
+            me.questions = [q for q in map(clean_question, body.questions) if q]
         # These three are part of the agent itself; the rest is read at the start of each call.
-        if me.agent_id and (me.agent_stale or (me.name, me.phone, me.kind) != before):
+        if me.agent_id and (me.agent_stale or me.agent_rev != AGENT_REV or (me.name, me.phone, me.kind) != before):
             numbers.sync(s, me, keep_voice=me.kind == before[2])
+        if body.paused is not None:
+            numbers.pause(s, me, body.paused)
         s.commit()
         return me_json(s, me)
 
@@ -315,8 +352,10 @@ def web_router(
         if me.id == OPERATOR_ID:
             raise HTTPException(403, "This account runs the server, so it can't be deleted here.")
         numbers.close(s, me)
-        for table in (Call, WebhookEvent, Person, Screen, PushSub, Device, SignInCode):
+        for table in (Call, Message, WebhookEvent, Person, Screen, PushSub, Device, SignInCode):
             s.execute(delete(table).where(table.account_id == me.id))
+        # Account ids can be used again, so the hold on their number must not follow this one.
+        s.execute(update(NumberHold).where(NumberHold.account_id == me.id).values(account_id=0))
         s.delete(me)
         s.commit()
         return {"ok": True}
@@ -360,11 +399,10 @@ def web_router(
         s.commit()
         return me_json(s, me)
 
-    @api.post("/testcall")
-    def testcall(me: Me, s: DB) -> dict[str, str]:
-        """Suno rings your own mobile, so you can play a caller."""
+    def ring_owner(s: Session, me: Account, call: Callable[[], str], *, check: bool = False) -> None:
+        """Have Suno ring the owner's own phone, which costs whoever pays for the number."""
         if not (me.agent_id and me.phone):
-            raise Problem("Pick Suno's number first." if me.phone else "Add your mobile number in Settings first.", 409)
+            raise Problem("Pick Suno's number first." if me.phone else "Add your mobile number first.", 409)
         if not me.bolna_key and me.id != OPERATOR_ID:
             since = utcnow() - timedelta(days=1)
             made = select(func.count()).where(
@@ -373,18 +411,13 @@ def web_router(
             if s.scalar(made) >= FREE_TEST_CALLS_A_DAY:
                 raise Problem("That's all the test calls for today. Try a real missed call.", 429)
         try:
-            res = numbers.bolna(me).make_call(
-                me.agent_id,
-                me.phone,
-                user_data=caller_vars(None, me.quiet_hours, number=me.phone, screening=me.screening),
-            )
+            call_id = call()
         except BolnaError as err:
             if "verified" in str(err):
                 raise Problem(
                     "Bolna trial accounts only call verified numbers. Verify your mobile in Bolna, or add balance."
                 ) from None
             raise
-        call_id = str(res.get("execution_id") or res.get("id") or "")
         if call_id and s.get(Call, call_id) is None:
             s.add(
                 Call(
@@ -393,10 +426,161 @@ def web_router(
                     status="queued",
                     direction="outbound",
                     from_number=me.phone,
+                    is_check=check,
                 )
             )
             s.commit()
-        return {"message": "Suno is calling you now. Pretend to be a caller."}
+
+    @api.post("/testcall")
+    def testcall(me: Me, s: DB) -> dict[str, str]:
+        """Suno rings your own mobile, so you can play a caller."""
+
+        def call() -> str:
+            hello = caller_vars(None, number=me.phone, screening="off", questions=me.questions)
+            res = numbers.bolna(me).make_call(me.agent_id, me.phone, user_data=hello)
+            return str(res.get("execution_id") or res.get("id") or "")
+
+        ring_owner(s, me, call)
+        return {"message": "I'm calling you now. Pick up and pretend to be a caller."}
+
+    @api.post("/check")
+    def check(me: Me, s: DB) -> dict[str, str]:
+        """Prove the forwarding works: Suno rings you, you leave it, and the missed call should come to Suno."""
+        if not me.number:
+            raise Problem("Pick Suno's number first.", 409)
+        if me.paused:
+            raise Problem("I'm paused. Turn me back on first.", 409)
+        me.forwarded_at = me.forwarded_at or utcnow()
+        ring_owner(s, me, lambda: numbers.start_check(s, me), check=True)
+        return {"message": "I'm ringing you now, so don't pick up."}
+
+    def finish_check(s: Session, me: Account) -> bool:
+        """True while a check is running. Says how it went in the chat, once."""
+        if me.check_at is None:
+            return False
+        started = aware(me.check_at)
+        arrived = select(Call.execution_id).where(
+            Call.account_id == me.id, Call.direction == "inbound", Call.created_at >= started
+        )
+        ok = s.scalars(arrived).first() is not None
+        if not ok and utcnow() - started < CHECK_TIME:
+            return True
+        mine = update(Account).where(Account.id == me.id, Account.check_at.is_not(None)).values(check_at=None)
+        if s.execute(mine).rowcount:  # two open phones ask at the same time; only one gets to say it
+            say(s, me.id, CHECK_OK if ok else CHECK_FAILED)
+        s.commit()
+        return False
+
+    # ---------- the chat ----------
+
+    def say(s: Session, account_id: int, text: str, undo: dict[str, Any] | None = None, role: str = "suno") -> Message:
+        line = Message(account_id=account_id, role=role, text=text, undo=undo)
+        s.add(line)
+        return line
+
+    def apply_change(s: Session, me: Account, change: dict[str, Any]) -> dict[str, Any]:
+        """Do what `understand` decided. Returns the change that puts everything back."""
+        undo: dict[str, Any] = {}
+        if "set" in change:
+            undo["set"] = {k: getattr(me, k) for k in change["set"]}
+            for k, v in change["set"].items():
+                setattr(me, k, v)
+        if "person" in change:
+            new = change["person"]
+            old = s.get(Person, (me.id, new["number"]))
+            undo["person"] = {
+                "number": new["number"],
+                "name": old.name if old else "",
+                "kind": old.kind if old else "",
+            }
+            if new["kind"]:
+                name = (old.name if old else "") or new.get("name") or format_number(new["number"])
+                s.merge(Person(account_id=me.id, number=new["number"], name=name, kind=new["kind"]))
+            elif old:
+                s.delete(old)
+        if "handled" in change:
+            call = s.get(Call, change["handled"]["id"])
+            if call is not None and call.account_id == me.id:
+                undo["handled"] = {"id": call.execution_id, "to": call.handled}
+                call.handled = change["handled"]["to"]
+        if "paused" in change:
+            undo["paused"] = me.paused
+            numbers.pause(s, me, change["paused"])
+        if "questions" in change.get("set", {}) and me.agent_id and me.agent_rev != AGENT_REV:
+            numbers.sync(s, me)  # an older agent doesn't know to ask them
+        return undo
+
+    @api.post("/chat")
+    def chat(body: ChatIn, me: Me, s: DB) -> dict[str, Any]:
+        text = body.text.strip()
+        if not text:
+            raise Problem("Type something first.")
+        saved = {p.number: p for p in s.scalars(select(Person).where(Person.account_id == me.id))}
+        known = {n: Known(p.name, n, p.kind) for n, p in saved.items()}
+        waiting = []
+        for c in recent_calls(s, me):
+            shown = call_json(c, me, {n: Contact(name=p.name, number=n, relation=p.kind) for n, p in saved.items()})
+            number = normalize_number(shown["number"])
+            if shown["todo"]:
+                waiting.append(shown["who"])
+            if number:
+                who = known.setdefault(number, Known(c.caller_name, number))
+                if shown["todo"] and not who.call_id:
+                    who.call_id = c.execution_id
+        reply = understand(
+            text, people=list(known.values()), questions=me.questions or [], waiting=list(dict.fromkeys(waiting))[:5]
+        )
+        undo = apply_change(s, me, reply.change) if reply.change else None
+        say(s, me.id, text, role="you")
+        s.flush()  # so the reply sorts after it
+        say(s, me.id, reply.text, undo)
+        s.commit()
+        return {"reply": reply.text, "changed": bool(undo)}
+
+    @api.post("/chat/{message_id}/undo")
+    def undo_chat(message_id: int, me: Me, s: DB) -> dict[str, bool]:
+        line = s.get(Message, message_id)
+        if line is None or line.account_id != me.id or not line.undo:
+            raise Problem("There's nothing to undo there.", 404)
+        apply_change(s, me, line.undo)
+        line.undo, line.text = None, line.text + " Undone."
+        s.commit()
+        return {"ok": True}
+
+    def offer_for(s: Session, me: Account, calls: list[Call], people: dict[str, Contact]) -> dict[str, str] | None:
+        """Someone who keeps calling and isn't saved: suggest marking them important, once."""
+        skip = {*people, *(me.no_offer or []), "", me.phone, me.number}
+        times = Counter()
+        for c in calls:  # newest first
+            number = normalize_number(c.from_number)
+            if c.bucket == "ended" or c.direction == "outbound" or utcnow() - aware(c.created_at) > OFTEN:
+                continue
+            if number not in skip:
+                times[number] += 1
+        for number, n in times.items():
+            if n > 1:
+                who = next(
+                    (c.caller_name for c in calls if c.caller_name and normalize_number(c.from_number) == number), ""
+                )
+                who = who or format_number(number)
+                return {"number": number, "text": f"{who} has called {n} times today. Should I mark them as important?"}
+        return None
+
+    @api.post("/offer")
+    def answer_offer(body: OfferIn, me: Me, s: DB) -> dict[str, bool]:
+        number = normalize_number(body.number)
+        if not body.yes:
+            me.no_offer = [*(me.no_offer or []), number][-200:]
+            say(s, me.id, "Okay, I won't suggest that again.")
+        else:
+            q = select(Call.caller_name).where(
+                Call.account_id == me.id, Call.from_number == number, Call.caller_name != ""
+            )
+            name = s.scalars(q.order_by(Call.created_at.desc())).first() or format_number(number)
+            undo = apply_change(s, me, {"person": {"number": number, "name": name, "kind": "vip"}})
+            say(s, me.id, f"Done. I'll always check with you when {name} calls.", undo)
+        s.commit()
+        return {"ok": True}
 
     # ---------- calls ----------
 
@@ -425,12 +609,16 @@ def web_router(
                 c.bucket, "Hung up"
             )
             line = c.reason or ("Left no reason." if c.bucket else "Hung up before leaving a message.")
+            if c.details:
+                line = f"{line.rstrip('.')}. {c.details}"
         # Someone is waiting to hear back, and nobody has said they did.
         wants_reply = lead.outcome == LEAD if lead else c.bucket not in ("ended", "put_through")
         return {
             "id": c.execution_id,
             "who": who,
             "line": line,
+            "unsure": c.unsure,
+            "short": short(c, who, known) if not test and not lead else "",
             "label": HANDLED.get(c.handled, label),
             "todo": bool(wants_reply and not c.handled and not test),
             "at": aware(c.created_at).isoformat(),
@@ -438,13 +626,30 @@ def web_router(
             "call_back": "" if test else c.callback_number or number,
         }
 
+    def short(c: Call, who: str, known: Contact | None) -> str:
+        """One line for a call that needs nothing from the owner, so it doesn't take up a card."""
+        if c.bucket == "put_through":
+            return f"I put {who} through to you."
+        if c.bucket != "ended":
+            return ""
+        if known and known.relation == "blocked":
+            return f"{who} called. You blocked them, so I ended it."
+        return f"{who} called. {c.reason.rstrip('.') + '. ' if c.reason else ''}I ended it politely."
+
     def handle_call(s: Session, account_id: int, call_id: str, action: str) -> str:
         call = s.get(Call, call_id)
         if call is None or call.account_id != account_id:
             raise HTTPException(404, "That call isn't here any more.")
-        call.handled = action  # the last tap wins, so a wrong tap can be fixed
+        before, call.handled = call.handled, action  # the last tap wins, so a wrong tap can be fixed
+        if action != before:
+            text = f"Marked {call.caller_name or 'that call'} as {HANDLED[action].lower()}."
+            say(s, account_id, text, {"handled": {"id": call_id, "to": before}})
         s.commit()
         return f"Marked: {HANDLED[action].lower()}"
+
+    def recent_calls(s: Session, me: Account) -> list[Call]:
+        done = select(Call).where(Call.account_id == me.id, Call.status == "completed", Call.is_check.is_(False))
+        return list(s.scalars(done.order_by(Call.created_at.desc()).limit(200)))
 
     def screen_json(row: Screen) -> dict[str, Any]:
         elapsed = (utcnow() - aware(row.asked_at)).total_seconds()
@@ -466,14 +671,28 @@ def web_router(
         now = utcnow()
         screens = s.scalars(select(Screen).where(Screen.account_id == me.id).order_by(Screen.id.desc()).limit(10)).all()
         waiting = timedelta(seconds=settings.screen_timeout_s + 10)
+        # Once a call's note is in, its "putting them through" card has nothing left to say.
+        ended = max((aware(c.updated_at) for c in recent_calls(s, me)[:5] if c.direction != "outbound"), default=None)
         live = [
             screen_json(r)
             for r in screens
             if (not r.decision and now - aware(r.asked_at) < waiting)
-            or (r.decision and r.decided_at and now - aware(r.decided_at) < RECENT)
+            or (
+                r.decision
+                and r.decided_at
+                and now - aware(r.decided_at) < RECENT
+                and not (ended and ended > aware(r.decided_at))
+            )
         ]
-        done = select(Call).where(Call.account_id == me.id, Call.status == "completed")
-        rows = s.scalars(done.order_by(Call.created_at.desc()).limit(200)).all()
+        checking = finish_check(s, me)
+        rows = recent_calls(s, me)
+        lines = select(Message).where(Message.account_id == me.id).order_by(Message.id.desc()).limit(CHAT_LINES)
+        on_call = s.scalars(
+            select(Call)
+            .where(Call.account_id == me.id, Call.direction == "inbound", Call.is_check.is_(False))
+            .where(Call.status.in_(("ringing", "in-progress")), Call.created_at >= now - ON_CALL)
+            .order_by(Call.created_at.desc())
+        ).first()
         cards = [c for c in rows if not c.lead or c.lead.get("outcome") == LEAD]
         left_out = Counter(
             c.lead["outcome"]
@@ -486,6 +705,19 @@ def web_router(
             "live": live,
             "timeout_s": settings.screen_timeout_s,
             "calls": [call_json(c, me, people) for c in cards],
+            "chat": [
+                {
+                    "id": m.id,
+                    "role": m.role,
+                    "text": m.text,
+                    "undo": bool(m.undo),
+                    "at": aware(m.created_at).isoformat(),
+                }
+                for m in reversed(s.scalars(lines).all())
+            ],
+            "on_call": on_call and {"id": on_call.execution_id},
+            "checking": checking,
+            "offer": offer_for(s, me, rows, people),
             "no_card_24h": dict(left_out),
             "step": step(me, seen),
             "calls_seen": seen,
@@ -494,6 +726,17 @@ def web_router(
     @api.post("/live/{screen_id}")
     async def decide(screen_id: int, body: DecisionIn, me: Me) -> dict[str, str]:
         return {"toast": await run_in_threadpool(screener.decide, me.id, screen_id, body.decision)}
+
+    @api.get("/calls/{call_id}/words")
+    def words(call_id: str, me: Me, s: DB) -> dict[str, str]:
+        """What has been said so far on a call that is still going. Empty when Bolna doesn't have it yet."""
+        c = s.get(Call, call_id)
+        if c is None or c.account_id != me.id:
+            raise HTTPException(404, "That call isn't here any more.")
+        if c.status == "completed":
+            return {"transcript": c.transcript}
+        live = numbers.bolna(me).get_execution(call_id) or {}
+        return {"transcript": str(live.get("transcript") or "")}
 
     @api.get("/calls/{call_id}")
     def call_detail(call_id: str, me: Me, s: DB) -> dict[str, Any]:
@@ -525,11 +768,20 @@ def web_router(
 
     @api.post("/calls/{call_id}/{action}")
     def call_action(
-        call_id: str, action: Literal["called_back", "not_a_lead", "vip", "block"], me: Me, s: DB
+        call_id: str,
+        action: Literal["called_back", "messaged", "not_a_lead", "reopen", "vip", "block"],
+        me: Me,
+        s: DB,
     ) -> dict[str, str]:
         if action in HANDLED:
             return {"message": handle_call(s, me.id, call_id, action)}
         c = s.get(Call, call_id)
+        if action == "reopen":
+            if c is None or c.account_id != me.id:
+                raise HTTPException(404, "That call isn't here any more.")
+            c.handled = ""
+            s.commit()
+            return {"message": "Moved back to waiting"}
         number = normalize_number(c.from_number) if c is not None and c.account_id == me.id else ""
         if not number or number == me.phone:
             raise HTTPException(404, "There's no caller number on that call.")
@@ -537,7 +789,7 @@ def web_router(
         name = known.name if known else c.caller_name or format_number(number)
         s.merge(Person(account_id=me.id, number=number, name=name, kind="vip" if action == "vip" else "blocked"))
         s.commit()
-        return {"message": f"{name} is a VIP now" if action == "vip" else f"{name} is blocked"}
+        return {"message": f"{name} is important now" if action == "vip" else f"{name} is blocked"}
 
     # ---------- people ----------
 
@@ -655,8 +907,8 @@ def web_router(
             "start_url": start,
             "scope": "/app/",
             "display": "standalone",
-            "background_color": "#0b0f14",
-            "theme_color": "#0f766e",
+            "background_color": "#1d171a",
+            "theme_color": "#1d171a",
             "icons": [
                 {"src": icon.format(192), "sizes": "192x192", "type": "image/png"},
                 {"src": icon.format(512), "sizes": "512x512", "type": "image/png"},

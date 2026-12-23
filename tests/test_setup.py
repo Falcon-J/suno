@@ -25,7 +25,7 @@ def test_suno_number_from_invite_to_first_call(world):
     agent_id = world.pool.numbers[0]["agent_id"]
     agent = world.pool.agents[agent_id]["agent_config"]
     assert agent["agent_welcome_message"].startswith("{greeting}, I'm Asha's AI assistant")
-    assert len(world.pool.dispositions[agent_id]) == 7
+    assert len(world.pool.dispositions[agent_id]) == 9
 
     assert world.do("/forwarded", who=me).json()["step"] == "try"
     assert world.client.post(hook(world, me), json=execution()).status_code == 200
@@ -104,6 +104,108 @@ def test_change_number_frees_it_and_starts_the_check_again(world):
     assert world.do("/numbers", who=me, method="DELETE").json()["step"] == "number"
     assert world.pool.numbers[0]["agent_id"] is None
     assert world.do("/numbers/suno", who=me).json()["step"] == "forward"  # the old call doesn't count
+
+
+def test_a_returned_number_is_kept_from_everyone_else_for_a_while(world):
+    """The old owner's SIM may still forward to it, and those callers must not reach a stranger."""
+    first = world.sign_up("Asha", invite=world.invite())
+    world.do("/numbers/suno", who=first)
+    world.do("/me", who=first, method="DELETE")
+    assert world.pool.numbers[0]["agent_id"] is None
+    second = world.sign_up("Vikram", invite=world.invite())
+    assert world.do("/numbers/suno", who=second).json()["number"] == "+91 80455 50124"
+    with world.sessions() as s:
+        s.execute(text("UPDATE number_holds SET released_at = '2020-01-01 00:00:00'"))
+        s.commit()
+    third = world.sign_up("Neha", invite=world.invite())
+    assert world.do("/numbers/suno", who=third).json()["number"] == "+91 80455 50123"
+
+
+def test_pause_stops_answering_but_keeps_the_number(world):
+    me = world.sign_up(invite=world.invite())
+    world.do("/numbers/suno", who=me)
+    agent = world.pool.numbers[0]["agent_id"]
+    world.do("/chat", {"text": "pause"}, me)
+    assert world.pool.numbers[0]["agent_id"] is None and world.get("/me", me)["paused"]
+    other = world.sign_up("Vikram", invite=world.invite())
+    assert world.do("/numbers/suno", who=other).json()["number"] == "+91 80455 50124"
+    world.do("/me", {"paused": False}, me, "PATCH")
+    assert world.pool.numbers[0]["agent_id"] == agent and not world.get("/me", me)["paused"]
+    world.pool.fail["unlink_inbound"] = 500
+    assert world.do("/me", {"paused": True}, me, "PATCH").status_code == 502
+    assert not world.get("/me", me)["paused"]  # never says paused while it still answers
+
+
+def forwarded_check(world, me, number="+918045550123", id_="check-in"):
+    body = execution("in-progress", id_=id_)
+    body["telephony_data"]["from_number"] = number
+    world.client.post(hook(world, me), json=body)
+
+
+def test_the_check_proves_forwarding_and_leaves_no_note(world):
+    me = world.sign_up(invite=world.invite())
+    assert world.do("/check", who=me).status_code == 409
+    world.do("/numbers/suno", who=me)
+    assert "don't pick up" in world.do("/check", who=me).json()["message"]
+    assert world.pool.user_data["relation"] == "check"
+    assert world.get("/inbox", me)["checking"] and world.get("/me", me)["step"] == "try"
+    forwarded_check(world, me, "+918045550124")  # Bolna called from another number on the same account
+    inbox = world.get("/inbox", me)
+    assert (inbox["checking"], inbox["step"], inbox["calls"], inbox["on_call"]) == (False, "done", [], None)
+    assert "It works" in inbox["chat"][-1]["text"]
+    assert len(world.get("/inbox", me)["chat"]) == 1  # said once
+
+
+def test_a_real_caller_during_the_check_is_not_lost(world):
+    me = world.sign_up(invite=world.invite())
+    world.do("/numbers/suno", who=me)
+    world.do("/check", who=me)
+    world.client.post(hook(world, me), json=execution())
+    inbox = world.get("/inbox", me)
+    assert inbox["step"] == "done" and inbox["calls"][0]["who"] == "Riya, TalentHub"
+
+
+def test_a_check_that_never_arrives_says_what_to_do(world):
+    me = world.sign_up(invite=world.invite())
+    world.do("/numbers/suno", who=me)
+    world.do("/check", who=me)
+    with world.sessions() as s:
+        s.execute(text("UPDATE accounts SET check_at = '2020-01-01 00:00:00' WHERE id = 2"))
+        s.commit()
+    inbox = world.get("/inbox", me)
+    assert not inbox["checking"] and "didn't reach me" in inbox["chat"][-1]["text"] and inbox["step"] == "try"
+
+
+def test_a_check_that_cannot_ring_is_not_left_running(world):
+    me = world.sign_up(invite=world.invite())
+    world.do("/numbers/suno", who=me)
+    world.pool.fail["make_call"] = 500
+    assert world.do("/check", who=me).status_code == 502
+    assert world.get("/inbox", me)["checking"] is False
+
+
+def test_an_agent_from_an_older_version_is_updated_before_it_needs_new_words(world):
+    me = world.sign_up(invite=world.invite())
+    world.do("/numbers/suno", who=me)
+    (agent_id,) = world.pool.agents
+    world.pool.agents[agent_id]["agent_prompts"]["task_1"]["system_prompt"] = "old"
+    with world.sessions() as s:
+        s.execute(text("UPDATE accounts SET agent_rev = 0"))
+        s.commit()
+    world.do("/chat", {"text": "ask which floor"}, me)
+    assert "{questions}" in world.pool.agents[agent_id]["agent_prompts"]["task_1"]["system_prompt"]
+
+
+def test_switching_to_your_own_number_keeps_the_old_one_until_the_key_works(world):
+    me = world.sign_up(invite=world.invite())
+    world.do("/numbers/suno", who=me)
+    world.accounts["empty"], world.accounts["mine"] = FakeBolna(), FakeBolna("+912245550142")
+    assert world.do("/numbers/connect", {"key": "wrong"}, me).status_code == 422
+    assert world.do("/numbers/connect", {"key": "empty"}, me).status_code == 422
+    assert world.get("/me", me)["number"] == "+91 80455 50123"
+    (n,) = world.do("/numbers/connect", {"key": "mine"}, me).json()["numbers"]
+    assert world.pool.numbers[0]["agent_id"] is None and world.pool.agents == {}
+    assert world.do("/numbers/use", {"id": n["id"]}, me).json()["number_source"] == "own"
 
 
 def test_number_stays_when_bolna_cannot_unlink_it(world):

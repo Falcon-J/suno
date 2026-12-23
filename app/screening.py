@@ -12,6 +12,7 @@ Flow:
 
 import time
 from collections.abc import Callable
+from datetime import timedelta
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -32,10 +33,16 @@ INSTRUCTIONS = {
         "The owner didn't answer in time. Take a message: name, reason, best callback number. "
         "Before your closing line, call ask_owner once more with the same details."
     ),
+    "returned": (
+        "The owner was just tried and didn't pick up. Take a message: name, reason, best callback number. Don't transfer."
+    ),
     "waiting": (
         "No answer yet. Tell the caller 'Still checking, one moment.' and call ask_owner again with the same details."
     ),
 }
+
+# A forwarded transfer comes back within the time a phone rings, plus the transfer itself.
+CAME_BACK = timedelta(seconds=90)
 
 TOAST = {
     "put_through": "Putting them through to you",
@@ -90,11 +97,22 @@ class Screener:
                     s.commit()
                     s.refresh(row)
                 if row.decision:
-                    return self._answer(row.decision)
+                    return self.answer(row.decision)
             if waited >= self.wait_s:
-                return self._answer("waiting")
+                return self.answer("waiting")
             self.sleep(self.poll_s)
             waited += self.poll_s
+
+    def just_tried(self, account_id: int, other_than: str = "") -> bool:
+        """The owner was put on a call moments ago. If they didn't pick up, their phone forwards that call
+        straight back to Suno as a new one, and asking again would go round in circles."""
+        with self.sessions() as s:
+            row = s.scalars(
+                select(Screen)
+                .where(Screen.account_id == account_id, Screen.decision == "put_through", Screen.call_key != other_than)
+                .where(Screen.decided_at >= utcnow() - CAME_BACK)
+            ).first()
+        return row is not None
 
     def decide(self, account_id: int, screen_id: int, decision: str) -> str:
         """A tap. The first one wins, except "take it" can still override a message or timeout."""
@@ -146,5 +164,8 @@ class Screener:
             return row.id
 
     @staticmethod
-    def _answer(decision: str) -> dict[str, str]:
-        return {"owner_decision": decision, "instruction": INSTRUCTIONS[decision]}
+    def answer(decision: str) -> dict[str, str]:
+        return {
+            "owner_decision": "message" if decision == "returned" else decision,
+            "instruction": INSTRUCTIONS[decision],
+        }

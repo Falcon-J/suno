@@ -37,6 +37,8 @@ log = logging.getLogger("suno")
 STALE_CLAIM = timedelta(minutes=5)
 # The app asks for news every few seconds, so this recent means it's on screen somewhere.
 APP_OPEN_S = 10
+# A call never runs longer than this (call_terminate in agent/config.py, plus some room).
+ONE_CALL = timedelta(minutes=4)
 
 
 def _push_subject(base_url: str) -> str:
@@ -99,6 +101,19 @@ def create_app(
             raise HTTPException(401, "bad token")
         return account
 
+    def already_on_a_call(account: Account, number: str, execution_id: str) -> bool:
+        """Nobody can call twice at once: a second call from the same number is Suno's transfer coming back."""
+        if not (number and execution_id):
+            return False
+        with sessions() as s:
+            row = s.scalars(
+                select(Call.execution_id)
+                .where(Call.account_id == account.id, Call.direction == "inbound", Call.execution_id != execution_id)
+                .where(Call.from_number == number, Call.status.not_in(TERMINAL_STATUSES | {"call-disconnected"}))
+                .where(Call.created_at >= utcnow() - ONE_CALL)
+            ).first()
+        return row is not None
+
     @app.get("/health")
     def health() -> dict[str, Any]:
         return {"ok": True}
@@ -117,11 +132,26 @@ def create_app(
         Unknown callers get explicit defaults instead of a 404, so the prompt never sees NULL.
         """
         account = by_token(Account.lookup_token, bearer(authorization))
-        if normalize_number(contact_number) == account.phone:
-            contact_number = ""  # the carrier replaced the caller's number with the owner's when forwarding
+        number = normalize_number(contact_number)
+        check = numbers.is_check(account, number)
+        returned = (
+            number == account.number != ""  # the call came from Suno's own number
+            or screener.just_tried(account.id)
+            or already_on_a_call(account, number, execution_id)
+        )
+        if number in (account.phone, account.number):
+            contact_number = ""  # the carrier replaced the caller's number when forwarding
         known = find_person(sessions, account, contact_number)
         log.info("lookup account=%s execution=%s known=%s", account.id, execution_id, bool(known))
-        return caller_vars(known, account.quiet_hours, number=contact_number, screening=account.screening)
+        return caller_vars(
+            None if check else known,
+            account.quiet_hours,
+            number=contact_number,
+            screening=account.screening,
+            questions=account.questions,
+            returned=returned and not check,
+            check=check,
+        )
 
     # ---------- during the call ----------
 
@@ -145,6 +175,8 @@ def create_app(
         number = "" if arg("caller_number") == "unknown" else arg("caller_number")
         known = await run_in_threadpool(find_person, sessions, account, number) if number else None
         key = screen_key(account.id, arg("call_sid"), arg("execution_id"), number, arg("who"))
+        if await run_in_threadpool(screener.just_tried, account.id, key):
+            return screener.answer("returned")
         return await run_in_threadpool(
             screener.ask,
             account.id,
@@ -165,7 +197,7 @@ def create_app(
                 return None
             lines = card_lines(LeadCard(**call.lead))
             return {"type": "lead", "id": call.execution_id, "title": lines[0], "body": "\n".join(lines[1:])}
-        if call.bucket == "ended":  # turned away: it's in the app, no buzz
+        if call.is_check or call.bucket == "ended":  # turned away: it's in the app, no buzz
             return None
         known = find_person(sessions, account, call.from_number)
         who = known.name if known else call.caller_name or call.from_number or "Unknown caller"
@@ -176,7 +208,7 @@ def create_app(
             "type": "summary",
             "id": call.execution_id,
             "title": f"{title}: {who}",
-            "body": call.reason or "No reason given",
+            "body": " ".join(x for x in (call.reason, call.details) if x) or "No reason given",
         }
 
     def _notify(account: Account, execution_id: str) -> None:
@@ -225,7 +257,8 @@ def create_app(
 
             # 2. Upsert the call. Statuses can arrive out of order; never go back from a final one.
             if call is None:
-                call = Call(execution_id=summary.execution_id, account_id=account.id, status="")
+                check = summary.direction != "outbound" and numbers.is_check(account, summary.from_number)
+                call = Call(execution_id=summary.execution_id, account_id=account.id, status="", is_check=check)
                 s.add(call)
             if not (call.status in TERMINAL_STATUSES and summary.status not in TERMINAL_STATUSES):
                 call.status = summary.status

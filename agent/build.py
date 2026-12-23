@@ -16,6 +16,10 @@ from agent.config import build_agent_payload
 from agent.extractions import DISPOSITIONS
 from agent.lint import check_tool_variables
 
+# Raise this when a prompt, tool or extraction changes. Agents made with an older one are updated
+# the next time their owner changes a setting, or the server starts using their number.
+AGENT_REV = 2
+
 EXTRACTIONS = {"screener": DISPOSITIONS, "broker": LEAD_DISPOSITIONS}
 OUR_NAMES = {d["name"] for group in EXTRACTIONS.values() for d in group}
 OUR_CATEGORIES = {None, "", *(d["category"] for group in EXTRACTIONS.values() for d in group)}

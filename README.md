@@ -6,22 +6,32 @@
 
 ## Use it
 
-Open the app on your phone. There are four steps, and you never leave the page for long:
+Open the app on your phone and say hello. It is one chat, and Suno sets itself up in it:
 
-1. **You.** Your name, your mobile, and what Suno should do: ask you live, or take property leads.
+1. **Your name and mobile.** No password: the phone you sign up on stays signed in.
 2. **Suno's number.** Use an invite and get one, or [bring your own](#bring-your-own-number).
-3. **Forward missed calls.** Dial one code. Your phone still rings first.
-4. **Try it.** Turn on alerts and miss a call.
-
-No password: the phone you sign up on stays signed in. Add another phone with a one-time code from Settings. If you lose your only phone, whoever runs the server can't sign you back in yet.
+3. **One code to dial.** It forwards the calls you miss. Your phone still rings first.
+4. **A check.** Suno rings you, you leave it, and that missed call reaching Suno proves the forwarding works.
 
 **The forwarding code** is `**004*<Suno's number>#`. It covers busy or declined, unanswered and unreachable, on Airtel, Jio, Vi and BSNL. `##004#` turns it off. On Android the app opens the dialer with it filled in. iPhones block links with forwarding codes, so there you copy and paste it.
 
-After that, the app has two tabs. **Calls** shows who is calling now, with a countdown, and what is left to do. **Settings** has everything else, including deleting your account.
+After that, every call Suno answers is a note in the chat, with **Call back** and **WhatsApp**. When a caller is waiting, the card comes to you with a countdown. You can type to Suno too:
+
+| Say | What happens |
+|---|---|
+| "ask which area they want" | Suno asks callers that from the next call, up to five questions |
+| "block Rakesh", "Aai is important" | Blocked callers are turned away. Important ones always reach you live, except in quiet hours |
+| "quiet from 10 pm to 7 am" | Messages without ringing you |
+| "pause", "resume" | Nobody answers Suno's number until you resume. The number stays yours |
+| "who called?", "I called Rakesh" | Who is waiting, and marking them done |
+
+Every change has **Undo**. These are plain rules in [`app/chat.py`](app/chat.py), not a model, so Suno says when it didn't understand. Tap Suno's picture for the same things as switches and lists, plus dark mode, colour, alerts and your account.
+
+Add another phone with a one-time code from Suno's page. If you lose your only phone, whoever runs the server can't sign you back in yet.
 
 ### Bring your own number
 
-Sign in at [Bolna](https://platform.bolna.ai), create an API key and paste it in step 2. Suno lists the numbers it can use:
+Sign in at [Bolna](https://platform.bolna.ai), create an API key and paste it under **Use my own number**. Suno lists the numbers it can use:
 
 - numbers you bought on Bolna
 - numbers from a Plivo, Exotel, Twilio or Vobiz account you connected to Bolna
@@ -30,19 +40,21 @@ Pick one. Suno creates its agent on your Bolna account and links the number. You
 
 ## What Suno does with a call
 
-**Asks me, live.** VIPs go straight through. For anyone else, Suno gets the name and reason, says "one moment", and your phone shows a card for 25 seconds: **Take it**, **Get a message** or **Decline**. No tap means it takes a message. Blocked numbers, obvious spam and quiet hours are handled without asking.
+**Normally**, Suno gets the name and reason, says "one moment", and your phone shows a card for 25 seconds: **Take it**, **Get a message** or **Decline**. No tap means it takes a message. Blocked numbers, obvious spam and quiet hours are handled without asking. The note afterwards says what Suno isn't sure it heard.
 
-**Takes property leads.** Suno asks for name, requirement, area, budget and when to call back, in Hinglish, in about a minute. After the call you get a lead card with **Called back** and **Not a lead**.
+If you tap **Take it** and don't pick up, your phone forwards that call back to Suno. Suno notices, and takes a message instead of ringing you again.
+
+**With "Take property leads" on**, Suno asks for name, requirement, area, budget and when to call back, in Hinglish, in about a minute. After the call you get a lead card with **Called back** and **Not a lead**.
 
 ## Status
 
 | | |
 |---|---|
 | Hinglish call, live card, take a message, decline | Worked on real calls on 8 Dec 2026, with the earlier Telegram version |
-| Sign-up, own number, invites, forwarding steps, app | Automated tests and a phone-sized browser run against a fake Bolna |
-| Linking a real number, a real forwarded call, caller ID on Jio, Airtel and Vi, alerts on real phones | **Not tested yet** |
+| Chat, sign-up, own number, invites, forwarding check, app | Automated tests and a phone-sized browser run against a fake Bolna |
+| Linking a real number, a real forwarded call, the forwarding check, a transfer that comes back, words while a call is going, caller ID on Jio, Airtel and Vi, alerts on real phones | **Not tested yet** |
 
-Check on your first forwarded call that the summary shows the caller's number and not yours. VIP matching depends on it, and some carriers may replace it. Step 4 warns you when that happens.
+Check on your first forwarded call that the summary shows the caller's number and not yours. Recognising people depends on it, and some carriers may replace it. Suno's number page says so when that happens.
 
 ## Run a server
 
@@ -60,7 +72,7 @@ To put it online for free:
 3. Have [cron-job.org](https://cron-job.org) call `/health` every 10 minutes. A sleeping server can't answer Bolna in time.
 4. Open `/app/#token=<API_TOKEN>` once on your phone. That is your operator account.
 
-**To give people numbers:** set `BOLNA_API_KEY`, buy numbers on that Bolna account, and create invites in Settings. Each invite gives one person one free number. You pay for the number and their calls. Invites shows the minutes each person used, but nothing caps them.
+**To give people numbers:** set `BOLNA_API_KEY`, buy numbers on that Bolna account, and create invites on Suno's page. Each invite gives one person one free number. You pay for the number and their calls. Invites shows the minutes each person used, but nothing caps them. A number someone gives back is held for 30 days, because their SIM may still forward to it.
 
 **Upgrading from the single-user version:** the first start turns your old setup (name, phone, agent, number, saved contacts, tokens) into the operator account. Leave the old variables set for that start. Contacts that were only in `contacts.yaml` are not imported.
 
@@ -76,7 +88,7 @@ sequenceDiagram
     participant Y as Your phone
     C->>B: call you missed, forwarded
     B->>S: GET /lookup (this person's token)
-    S-->>B: name, VIP or not, quiet hours
+    S-->>B: name, important or not, your questions
     B->>C: "Hi, I'm Asha's AI assistant…"
     B->>S: POST /tools/ask_owner (who, why)
     S->>Y: push: Take it / Get a message / Decline

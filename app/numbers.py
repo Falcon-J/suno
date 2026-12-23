@@ -10,6 +10,7 @@ Either way Suno creates the agent, points the number at it, and the person forwa
 import logging
 import re
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -17,13 +18,19 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from agent.bolna import Bolna, BolnaError
-from agent.build import push_agent, push_extractions
+from agent.build import AGENT_REV, push_agent, push_extractions
 from app.accounts import Problem, Vault
+from app.caller_vars import caller_vars
 from app.config import Settings
 from app.contacts import normalize_number
-from app.db import OPERATOR_ID, Account, utcnow
+from app.db import OPERATOR_ID, Account, NumberHold, aware, utcnow
 
 log = logging.getLogger("suno.numbers")
+
+# How long a returned pool number stays off limits to everyone but the person who had it.
+HOLD = timedelta(days=30)
+# A phone rings for up to 45 seconds before it forwards the call.
+CHECK_TIME = timedelta(seconds=90)
 
 
 def forwarding_codes(number: str) -> tuple[str, str]:
@@ -38,6 +45,7 @@ class Numbers:
     def __init__(self, settings: Settings, vault: Vault, bolna: Callable[[str], Bolna] | None = None):
         self.settings = settings
         self.vault = vault
+        self._own_numbers: dict[int, set[str]] = {}  # while a check runs: numbers Bolna may call from
         self._bolna = bolna or (lambda key: Bolna(key, settings.bolna_base_url))
 
     # ---------- Bolna, as this person ----------
@@ -58,6 +66,13 @@ class Numbers:
         if not self.settings.bolna_api_key:
             return []
         taken = set(s.scalars(select(Account.number_id).where(Account.number_id.is_not(None))))
+        taken |= set(
+            s.scalars(
+                select(NumberHold.number_id).where(
+                    NumberHold.account_id != account.id, NumberHold.released_at > utcnow() - HOLD
+                )
+            )
+        )
         taken_numbers = {
             normalize_number(n) for n in s.scalars(select(Account.number).where(Account.id != account.id)) if n
         }
@@ -101,8 +116,7 @@ class Numbers:
         ]
 
     def connect(self, s: Session, account: Account, key: str) -> list[dict[str, Any]]:
-        """Check the key by using it, then keep it."""
-        self._need_no_number(account)
+        """Check the key by using it, then keep it. Someone switching keeps their old number until that worked."""
         key = key.strip()
         if not key:
             raise Problem("Paste your Bolna API key.")
@@ -112,6 +126,10 @@ class Numbers:
             if err.status in (401, 403):
                 raise Problem("Bolna didn't accept that key. Copy it again, or make a new one.") from None
             raise
+        if account.number:
+            if not numbers:
+                raise Problem("That Bolna account has no phone number yet, so I kept the one you have.")
+            self.release(s, account)
         if self.vault.unlock(account.bolna_key) != key:
             self._forget_agent(account)  # it lives on the other Bolna account
             account.bolna_key = self.vault.lock(key)
@@ -147,7 +165,8 @@ class Numbers:
         """Hold the number in our database first, so two people can't get the same one, then set it up."""
         account_id = account.id
         account.number, account.number_id = normalize_number(str(row["phone_number"])), str(row["id"])
-        account.number_since, account.forwarded_at = utcnow(), None
+        account.number_since, account.forwarded_at, account.check_at = utcnow(), None, None
+        account.paused = False
         try:
             s.commit()
         except IntegrityError:
@@ -165,19 +184,62 @@ class Numbers:
 
     def release(self, s: Session, account: Account) -> None:
         if account.number:
-            bolna = self.bolna(account)
-            number_id = account.number_id or next(  # a number typed into the single-user version has no id yet
-                (str(r["id"]) for r in self._list(bolna) if normalize_number(str(r["phone_number"])) == account.number),
-                "",
-            )
-            try:
-                if number_id:
-                    bolna.unlink_inbound(number_id)
-            except BolnaError as err:
-                if err.status != 404:  # already gone is fine; anything else would leave Suno answering
-                    raise
-        account.number, account.number_id, account.forwarded_at = "", None, None
+            number_id = self._stop_answering(account)
+            if number_id and not account.bolna_key:
+                s.merge(NumberHold(number_id=number_id, account_id=account.id, released_at=utcnow()))
+        account.number, account.number_id, account.forwarded_at, account.check_at = "", None, None, None
+        account.paused = False
         s.commit()
+
+    def pause(self, s: Session, account: Account, paused: bool) -> None:
+        """Paused means Bolna has no agent on the number, so nobody answers it. The number stays theirs."""
+        if account.number and paused != account.paused:
+            if paused:
+                self._stop_answering(account)
+            else:
+                self.bolna(account).set_inbound_agent(account.agent_id, self._number_id(account))
+        account.paused = paused
+        s.commit()
+
+    # ---------- checking that missed calls arrive ----------
+
+    def start_check(self, s: Session, account: Account) -> str:
+        """Ring the owner's phone. They leave it, so it forwards to Suno, and that call arriving is the proof."""
+        bolna = self.bolna(account)
+        self._own_numbers[account.id] = {normalize_number(str(r["phone_number"])) for r in self._list(bolna)}
+        account.check_at = utcnow()
+        s.commit()  # first, because the forwarded call can arrive before make_call returns
+        try:
+            res = bolna.make_call(account.agent_id, account.phone, user_data=caller_vars(None, check=True))
+        except BolnaError:
+            account.check_at = None
+            s.commit()
+            raise
+        return str(res.get("execution_id") or res.get("id") or "")
+
+    def is_check(self, account: Account, from_number: str) -> bool:
+        """Whether an arriving call is our own check. Anyone else calling meanwhile is a real caller."""
+        if account.check_at is None or utcnow() - aware(account.check_at) > CHECK_TIME:
+            return False
+        ours = {"", account.phone, account.number} | self._own_numbers.get(account.id, set())
+        return normalize_number(from_number) in ours
+
+    def _number_id(self, account: Account) -> str:
+        if account.number_id:
+            return account.number_id
+        # A number typed into the single-user version has no id yet.
+        rows = self._list(self.bolna(account))
+        return next((str(r["id"]) for r in rows if normalize_number(str(r["phone_number"])) == account.number), "")
+
+    def _stop_answering(self, account: Account) -> str:
+        number_id = self._number_id(account)
+        try:
+            if number_id:
+                self.bolna(account).unlink_inbound(number_id)
+        except BolnaError as err:
+            if err.status != 404:  # already gone is fine; anything else would leave Suno answering
+                raise
+        return number_id
 
     # ---------- the agent ----------
 
@@ -199,7 +261,7 @@ class Numbers:
         account.agent_stale = True
         s.commit()  # keep the id even if the next call fails, so a retry doesn't make a second agent
         push_extractions(bolna, account.agent_id, account.kind)
-        account.agent_stale = False
+        account.agent_stale, account.agent_rev = False, AGENT_REV
         s.commit()
 
     def _forget_agent(self, account: Account) -> None:

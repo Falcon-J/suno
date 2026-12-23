@@ -1,23 +1,35 @@
-// Suno web app. No framework, no build step. Text from the server only ever goes in as text, never as HTML.
+// The Suno app: one chat, and Suno's page behind its picture. No framework, no build step.
+// Text from the server only ever goes in as text, never as HTML.
 "use strict";
 
 const $ = (sel, root = document) => root.querySelector(sel);
-const TOKEN = "suno.token";
-const INVITE = "suno.invite";
+const KEYS = { token: "suno.token", invite: "suno.invite", theme: "suno.theme", colour: "suno.colour", noAlerts: "suno.no-alerts" };
 const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const ANDROID = /Android/.test(navigator.userAgent);
 const INSTALLED = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 const ICONS = {
-  phone: "M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2",
-  tick: "M5 12.5l4.5 4.5L19 7.5",
+  call: "M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2",
+  up: "M12 19V5M6 11l6-6 6 6",
+  back: "M15 5l-7 7 7 7",
+  close: "M6 6l12 12M18 6L6 18",
 };
+const COLOURS = { Pink: ["#ff86a9", "#d63d74"], Blue: ["#86b4ff", "#3a6fd8"], Green: ["#82d6a6", "#23875a"], Yellow: ["#ffd15c", "#b87400"] };
+const QUIET = "22:00-07:00";
+const PAGE = 30; // how many calls the chat shows at first
 
-let token = localStorage.getItem(TOKEN) || "";
-let me = null; // GET /me: who you are, your number, and the next setup step
-let calls = [];
-let filter = "open";
-let shownStep = ""; // the setup step on screen, so polling never redraws a step you're using
+let token = localStorage.getItem(KEYS.token) || "";
+let me = null; // GET /me
+let box = null; // GET /inbox
+let numbers = null; // GET /numbers, only while picking one
+let draft = null; // signing up: {step: "name" | "phone", name, lines}
+let sending = ""; // a message on its way to Suno
+let words = ""; // what's being said on a call that's still going
+let alerts = "unknown"; // on | off | blocked | home (iPhone, not on the Home Screen) | none
+let found = ""; // the call a notification opened
+let shown = PAGE;
 let pollTimer = null;
+const open = new Set(); // calls whose words are open
+const details = new Map(); // call id -> GET /calls/{id}
 const rung = new Set();
 
 // ---------- helpers ----------
@@ -27,46 +39,42 @@ function el(tag, props = {}, ...kids) {
   for (const [k, v] of Object.entries(props)) {
     if (v == null || v === false) continue;
     if (k === "class") n.className = v;
-    else if (k === "text") n.textContent = v;
+    else if (k === "value") n.value = v;
     else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
     else n.setAttribute(k, v === true ? "" : v);
   }
-  n.append(...keep(kids));
+  n.append(...kids.flat(Infinity).filter((x) => x != null && x !== false && x !== ""));
   return n;
 }
 
-/** Drop the nulls and falses that `cond && node` leaves behind. */
-const keep = (kids) => kids.flat(Infinity).filter((x) => x != null && x !== false && x !== "");
-
 function icon(name) {
-  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  s.setAttribute("viewBox", "0 0 24 24");
-  s.setAttribute("aria-hidden", "true");
-  const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  p.setAttribute("d", ICONS[name]);
-  s.append(p);
-  return s;
+  const t = document.createElement("template");
+  t.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[name]}"/></svg>`;
+  return t.content.firstChild;
 }
 
-const p = (text, cls) => el("p", { text, class: cls });
-const button = (text, onclick, cls) => el("button", { type: "button", text, class: cls, onclick: (ev) => busy(ev.currentTarget, onclick) });
-const tel = (n) => "tel:" + n.replace(/[^\d+]/g, "");
+const p = (text, cls) => el("p", { class: cls }, text);
+const row = (...kids) => el("div", { class: "row" }, ...kids);
+const btn = (text, onclick, cls = "", ic) => el("button", { type: "button", class: "btn " + cls, onclick: (ev) => busy(ev.currentTarget, onclick) }, ic && icon(ic), text);
+const link = (text, onclick, props = {}) => el("button", { type: "button", class: "link", ...props, onclick: (ev) => busy(ev.currentTarget, onclick) }, text);
+const waiting = (text) => el("div", { class: "busy" }, el("span", { class: "dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")), el("span", {}, text));
+const store = (key, value) => (value ? localStorage.setItem(key, value) : localStorage.removeItem(key));
 
-/** Disable the button while its work runs, and show what went wrong if it fails. */
-async function busy(btn, work) {
-  btn.disabled = true;
+/** Disable the button while its work runs, and say what went wrong if it fails. */
+async function busy(button, work) {
+  button.disabled = true;
   try {
     await work();
   } catch (e) {
     if (e.status !== 401) toast(e.message);
   } finally {
-    btn.disabled = false;
+    button.disabled = false;
   }
 }
 
-function toast(msg) {
+function toast(text) {
   const t = $("#toast");
-  t.textContent = msg;
+  t.textContent = text;
   t.hidden = false;
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => (t.hidden = true), 5000);
@@ -81,18 +89,23 @@ async function api(path, body, method) {
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch (_) {
-    $("#conn").hidden = false;
+    offline(true);
     throw new Error("Can't reach Suno. Check your internet and try again.");
   }
-  $("#conn").hidden = true;
+  offline(false);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const detail = typeof data.detail === "string" ? data.detail : "Something went wrong. Try again.";
-    const err = Object.assign(new Error(detail), { status: res.status });
     if (res.status === 401 && token) signedOut();
-    throw err;
+    const text = typeof data.detail === "string" ? data.detail : "Something went wrong. Try again.";
+    throw Object.assign(new Error(text), { status: res.status });
   }
   return data;
+}
+
+function offline(now) {
+  if (offline.now === now) return;
+  offline.now = now;
+  drawStatus();
 }
 
 function when(iso) {
@@ -102,7 +115,7 @@ function when(iso) {
     : d.toLocaleDateString([], { day: "numeric", month: "short" });
 }
 
-async function copy(text, done = "Copied") {
+async function copy(text, done) {
   try {
     await navigator.clipboard.writeText(text);
     toast(done);
@@ -111,350 +124,308 @@ async function copy(text, done = "Copied") {
   }
 }
 
-// ---------- signing in ----------
+async function share(title, url, done) {
+  if (navigator.share) await navigator.share({ title, url }).catch(() => {});
+  else await copy(url, done);
+}
+
+const settled = () => me?.step === "done";
+
+// ---------- signing in and out ----------
 
 async function signIn(newToken) {
   token = newToken;
-  localStorage.setItem(TOKEN, token);
-  const invite = localStorage.getItem(INVITE);
+  store(KEYS.token, token);
+  const invite = localStorage.getItem(KEYS.invite);
   if (invite) {
     await api("/invite", { code: invite }).catch(() => {});
-    localStorage.removeItem(INVITE);
+    store(KEYS.invite, "");
   }
   me = await api("/me");
+  draft = null;
+  await findAlerts();
+  view("chat");
   poll();
 }
 
 function signedOut() {
-  localStorage.removeItem(TOKEN);
-  token = "";
-  me = null;
+  store(KEYS.token, "");
+  token = words = sending = "";
+  me = box = numbers = draft = null;
+  open.clear();
+  details.clear();
   clearTimeout(pollTimer);
-  $("#live").replaceChildren();
-  location.hash = "";
-  route();
+  $("#scrim").hidden = true;
+  view("meet");
 }
 
-$("#signup").addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  const btn = $("button", ev.target);
-  $("#su-err").textContent = "";
-  btn.disabled = true;
-  try {
-    const r = await api("/signup", {
-      name: $("#su-name").value,
-      phone: $("#su-phone").value,
-      kind: new FormData(ev.target).get("kind"),
-      invite: localStorage.getItem(INVITE) || "",
-    });
-    localStorage.removeItem(INVITE);
-    await signIn(r.token);
-    location.hash = "#setup";
-  } catch (e) {
-    $("#su-err").textContent = e.message;
-  } finally {
-    btn.disabled = false;
-  }
-});
-
 async function useCode(code) {
-  const r = await api("/signin", { code });
+  const r = await api("/signin", { code: code.trim().replace(/^.*#(code|token)=/, "") });
   await signIn(r.token);
 }
 
-$("#signin").addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  try {
-    await useCode($("#si-code").value.trim().replace(/^.*#code=/, ""));
-    $("#si-code").value = "";
-    location.hash = "#calls";
-    route();
-  } catch (e) {
-    $("#si-err").textContent = e.message;
+function signInSheet() {
+  const code = field("Sign-in code", { id: "code", autocomplete: "off", autocapitalize: "characters", required: true });
+  sheet("I already have Suno",
+    p("On your other phone, tap Suno's picture, then You, then Add another phone.", "soft"),
+    form("Sign in", async () => { await useCode(code.input.value); close(); }, code));
+}
+
+// ---------- views ----------
+
+function view(name) {
+  for (const v of ["meet", "chat", "me"]) $("#" + v).hidden = v !== name;
+  view.now = name;
+  if (name === "me") drawPage();
+  if (name === "chat") draw();
+  drawFaces();
+}
+
+function drawFaces() {
+  const mood = box?.on_call || box?.live.some((s) => !s.decision) ? "talking" : me?.paused ? "asleep" : "";
+  if (drawFaces.mood === mood) return;
+  drawFaces.mood = mood;
+  document.querySelectorAll("[data-face]").forEach((s) => s.replaceChildren(face(+s.dataset.face, mood)));
+}
+
+function drawStatus() {
+  const todo = box ? box.calls.filter((c) => c.todo).length : 0;
+  $("#stat").textContent = offline.now ? "Offline"
+    : !me || !settled() ? (box?.calls.length ? "Setup isn't finished" : "Getting to know you")
+    : box?.on_call ? "On a call"
+    : me.paused ? "Paused"
+    : todo ? `${todo} to call back` : "All caught up";
+  document.title = box?.live.some((s) => !s.decision) ? "Call for you · Suno" : "Suno";
+}
+
+// ---------- the chat: a list of keyed items, so only what changed is drawn again ----------
+
+const say = (key, text, ...more) => ({ key, sig: text, make: () => el("div", { class: "says" }, p(text), ...more) });
+const you = (key, text) => ({ key, sig: text, make: () => el("div", { class: "you" }, text) });
+const wait = (key, text) => ({ key, sig: text, make: () => waiting(text) });
+
+function items() {
+  if (!me) return draft ? [...draft.lines.map(([who, text], i) => (who === "you" ? you : say)("d" + i, text)), sending && wait("wait", "Setting up")] : [];
+  // Someone changing their number has calls already, so those stay above the steps.
+  const first = !settled() && !box?.calls.length;
+  const out = settled() ? past() : first ? setup(true) : [...past(), ...setup(false)];
+  if (sending) out.push(you("sending", sending), wait("wait", "Thinking"));
+  if (box?.checking) out.push(wait("checking", "Ringing you. Don't pick up"));
+  if (box?.on_call && !box.live.length) out.push(...onCall());
+  return out.concat((box?.live || []).map(liveCard).reverse());
+}
+
+function setup(first) {
+  const out = first ? [say("s-hi", `Good to meet you, ${me.name}.`)] : [];
+  if (me.step === "number") {
+    const why = {
+      ready: "I have a free number for you. Your missed calls get forwarded to it, and you never need to give it out.",
+      none: "I need a number to answer on. My free ones are all taken right now, so check back later or use your own.",
+      invite: "I need a number to answer on. For a free one you need an invite. Or use your own.",
+    };
+    out.push(numbers ? say("s-num", why[numbers.suno]) : wait("s-look", "Looking for a number"));
+  } else {
+    out.push(
+      say("s-got", `I answer on ${me.number}. People keep calling your usual number.`),
+      say("s-dial", "Now send me the calls you miss. Dial this once from your SIM. Your phone still rings first."),
+      { key: "s-code", sig: me.forward_on, make: () => el("div", { class: "card" }, codeBlock(me.forward_on), el("div", { class: "links" }, link("How do I dial it?", dialSheet))) }
+    );
   }
-});
+  return first ? out.concat((box?.chat || []).map(line)) : out;
+}
 
-// ---------- moving between views ----------
+function past() {
+  const calls = box ? box.calls : [];
+  const all = [...calls.slice(0, shown).map((c) => ({ at: c.at, item: note(c) })), ...(box?.chat || []).map((m) => ({ at: m.at, item: line(m) }))];
+  const oldest = calls.length > shown ? calls[shown - 1].at : "";
+  const out = all.filter((x) => x.at >= oldest).sort((a, b) => (a.at < b.at ? -1 : 1)).map((x) => x.item);
+  if (oldest) out.unshift({ key: "more", sig: "", make: () => link("Show earlier calls", () => { shown += PAGE; draw(); }) });
+  if (!out.length) out.push(say("empty", `I'm ready, ${me.name}. When you miss a call, I'll tell you here who it was and what they wanted.`));
+  if (["off", "home"].includes(alerts) && !localStorage.getItem(KEYS.noAlerts)) out.push(alertCard());
+  if (box?.offer) out.push(offerCard(box.offer));
+  return out;
+}
 
-function route() {
-  const [view, arg] = (location.hash.slice(1) || (me && me.step !== "done" && !me.calls_seen ? "setup" : "calls")).split("/");
-  const name = !me ? "start" : ["setup", "calls", "call", "settings"].includes(view) ? view : "calls";
-  document.querySelectorAll(".view").forEach((v) => (v.hidden = v.id !== name));
-  $("#tabs").hidden = !me || name === "setup";
-  document.querySelectorAll("#tabs a").forEach((a) => {
-    const on = a.dataset.tab === (name === "call" ? "calls" : name);
-    on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
+const line = (m) => m.role === "you" ? you("m" + m.id, m.text) : {
+  key: "m" + m.id,
+  sig: m.text + m.undo,
+  make: () => el("div", { class: "says" }, p(m.text), m.undo && link("Undo", async () => { await api(`/chat/${m.id}/undo`, {}); await reload(); })),
+};
+
+/** A finished call. One that needs nothing from you is a single line. */
+function note(c) {
+  const isOpen = open.has(c.id);
+  const more = () => el("div", { class: "links" },
+    link(isOpen ? "Hide what was said" : "What was said", () => toggle(c.id), { "aria-expanded": String(isOpen) }),
+    c.label !== "Test call" && link("More", () => callerSheet(c), { "aria-label": "More about " + c.who }));
+  const body = () => isOpen && transcript(c);
+  return {
+    key: "c" + c.id,
+    sig: JSON.stringify([c, isOpen, details.has(c.id), found === c.id]),
+    make: () => c.short
+      ? el("div", { class: "says", id: "call-" + c.id }, p(c.short), more(), body())
+      : el("article", { class: "card" + (found === c.id ? " found" : ""), id: "call-" + c.id },
+          el("div", { class: "top" }, el("b", {}, c.who), el("span", { class: "soft small" }, c.todo || c.label === "Test call" ? when(c.at) : c.label)),
+          p(c.line),
+          c.unsure && el("div", { class: "unsure" }, el("span", {}, c.unsure), !isOpen && link("Hear it", () => toggle(c.id))),
+          c.call_back && row(
+            el("a", { class: "btn" + (c.todo ? " main" : ""), href: "tel:" + c.call_back.replace(/[^\d+]/g, ""), onclick: () => mark(c, "called_back") }, icon("call"), "Call back"),
+            btn("WhatsApp", () => whatsappSheet(c))),
+          more(), body()),
+  };
+}
+
+async function toggle(id) {
+  if (open.delete(id)) return draw();
+  if (!details.has(id)) details.set(id, await api("/calls/" + encodeURIComponent(id)));
+  open.add(id);
+  draw();
+}
+
+/** Bolna writes "assistant:" and "user:" before each line. */
+function spokenLines(text, caller) {
+  return text.split("\n").filter((l) => l.trim()).map((l) => {
+    const m = /^\s*(assistant|user)\s*:\s*(.*)$/i.exec(l);
+    const suno = m && m[1].toLowerCase() === "assistant";
+    return el("p", { class: suno && "suno" }, m && el("b", {}, (suno ? "Suno" : caller) + " "), m ? m[2] : l);
   });
-  window.scrollTo(0, 0);
-  shownStep = "";
-  if (name === "setup") drawSetup();
-  if (name === "calls") drawCalls();
-  if (name === "call") drawCall(decodeURIComponent(arg || ""));
-  if (name === "settings") drawSettings();
 }
 
-window.addEventListener("hashchange", () => {
-  route();
-  $("#main").focus({ preventScroll: true });
-});
-
-// ---------- setup, one step at a time ----------
-
-const STEPS = ["you", "number", "forward", "try"];
-const STEP_NAMES = { you: "You", number: "Suno's number", forward: "Forward missed calls", try: "Try it" };
-
-function drawSetup(step) {
-  step = step || (me.step === "done" ? "try" : me.step);
-  if (step === shownStep) return;
-  shownStep = step;
-  const i = STEPS.indexOf(step);
-  const body = el("div");
-  $("#setup").replaceChildren(
-    el("ol", { class: "steps", "aria-hidden": "true" }, STEPS.map((_, j) => el("li", { class: j < i ? "done" : j === i ? "now" : "" }))),
-    p(`Step ${i + 1} of ${STEPS.length}: ${STEP_NAMES[step]}`, "stepname"),
-    body
-  );
-  ({ number: stepNumber, forward: stepForward, try: stepTry })[step](body);
+function transcript(c) {
+  const d = details.get(c.id);
+  if (!d) return null;
+  return el("div", { class: "said" },
+    d.transcript ? spokenLines(d.transcript, c.label === "Test call" ? "You" : "Caller") : p("Nothing was written down for this call.", "soft"),
+    d.recording_url && el("audio", { controls: true, preload: "none", src: d.recording_url, "aria-label": "Recording of the call" }),
+    d.facts.length > 0 && el("dl", { class: "facts" }, d.facts.map(([k, v]) => [el("dt", {}, k), el("dd", {}, v)])));
 }
 
-async function reload() {
-  me = await api("/me");
-}
+const mark = async (c, action) => { await api(`/calls/${encodeURIComponent(c.id)}/${action}`, {}).catch((e) => toast(e.message)); await refresh(); };
 
-function next(step) {
-  $("#toast").hidden = true; // "Setting up…" is over
-  shownStep = "";
-  drawSetup(step);
-  $("#main").focus({ preventScroll: true });
-  window.scrollTo(0, 0);
-}
-
-async function stepNumber(body) {
-  body.append(
-    el("h1", { text: "Which number should Suno answer on?" }),
-    p("Your missed calls get forwarded here. People keep calling your usual mobile, so you never hand this number out.", "lead-in")
-  );
-  const opts = el("div", { class: "opts" }, p("Checking for a free number…", "hint"));
-  body.append(opts);
-  let o;
-  try {
-    o = await api("/numbers");
-  } catch (e) {
-    return opts.replaceChildren(p(e.message, "err"), button("Try again", () => next("number")));
-  }
-  const suno = o.suno;
-  const why = {
-    ready: "Free with your invite. Nothing to buy, ready in a few seconds.",
-    invite: "You need an invite for this. Ask the person who told you about Suno.",
-    none: "All of them are taken right now. Check back later, or use your own.",
-  }[suno];
-  opts.replaceChildren(
-    el("button", { type: "button", class: "opt", disabled: suno !== "ready", onclick: (ev) => busy(ev.currentTarget, takeSuno) },
-      el("span", {}, el("b", { text: "Give me a Suno number" }), el("small", { text: why }))),
-    el("button", { type: "button", class: "opt", onclick: () => ownNumber(body, o) },
-      el("span", {}, el("b", { text: "Use my own number" }),
-        el("small", { text: "A virtual number in your name, from Bolna, Plivo, Exotel, Twilio or Vobiz. You pay them directly." })))
-  );
-}
-
-async function takeSuno() {
-  toast("Setting up your number…");
-  me = await api("/numbers/suno", {});
-  next();
-}
-
-/** Bring your own number: connect a Bolna account once, then pick from the numbers on it. */
-function ownNumber(body, o) {
-  const box = el("div");
-  body.replaceChildren(el("h1", { text: "Use your own number" }), box, button("Back", () => next("number"), "quiet"));
-  o.connected ? pickNumber(box, o.numbers) : connectBolna(box);
-  $("#main").focus({ preventScroll: true });
-}
-
-function connectBolna(box) {
-  const input = el("input", { id: "bolna-key", type: "password", autocomplete: "off", required: true });
-  const err = el("p", { class: "err", role: "alert" });
-  const go = el("button", { class: "primary", type: "submit", text: "Connect" });
-  box.replaceChildren(
-    p("Suno's voice runs on Bolna, so your number connects through a Bolna account.", "lead-in"),
-    el("ol", { class: "how" },
-      el("li", {}, el("a", { href: "https://platform.bolna.ai/developers", target: "_blank", rel: "noopener", text: "Open Bolna's API Keys page" }), " and sign in or create an account."),
-      el("li", { text: "Tap Create a new API Key, and copy it." }),
-      el("li", { text: "Paste it here." })),
-    el("form", { class: "stack", onsubmit: async (ev) => {
-      ev.preventDefault();
-      err.textContent = "";
-      go.disabled = true;
-      go.textContent = "Checking…";
-      try {
-        const o = await api("/numbers/connect", { key: input.value.trim() });
-        pickNumber(box, o.numbers);
-      } catch (e) {
-        err.textContent = e.message;
-      } finally {
-        go.disabled = false;
-        go.textContent = "Connect";
-      }
-    } }, el("label", { for: "bolna-key", text: "Bolna API key" }), input,
-      p("Stored encrypted. Suno uses it to set up your assistant and answer your calls, on your own Bolna balance.", "hint"), err, go)
-  );
-}
-
-function pickNumber(box, numbers) {
-  const howTo = [
-    fold("My number is with Plivo, Exotel, Twilio or Vobiz", p("In Bolna, open Settings, then Integrations, and connect that account. Its numbers then show up here.")),
-    fold("I don't have a number yet", p("In Bolna, open Deploy, then My Numbers, and tap Buy Phone Number. Pick India. It costs $5 a month and Bolna asks for your ID documents.")),
-  ];
-  const again = button("Check again", async () => pickNumber(box, (await api("/numbers")).numbers));
-  if (!numbers.length) {
-    return box.replaceChildren(el("div", { class: "good" }, p("Bolna is connected.")), p("There's no phone number on that account yet."), el("div", { class: "btns" }, again), ...howTo);
-  }
-  const err = el("p", { class: "err", role: "alert" });
-  const warn = el("p", { class: "note", hidden: true, text: "This number is answered by another agent on your account. Suno will replace it." });
-  const go = el("button", { class: "primary", type: "submit", text: "Use this number" });
-  const pick = () => numbers.find((n) => n.id === new FormData(form).get("num"));
-  const check = () => {
-    warn.hidden = !pick()?.busy;
-    go.textContent = pick()?.busy ? "Replace and use it" : "Use this number";
-  };
-  const form = el("form", { class: "stack", onchange: check, onsubmit: async (ev) => {
-    ev.preventDefault();
-    go.disabled = true;
-    err.textContent = "";
-    try {
-      const n = pick();
-      me = await api("/numbers/use", { id: n.id, replace: n.busy });
-      next();
-    } catch (e) {
-      err.textContent = e.message;
-      go.disabled = false;
-    }
-  } },
-    el("fieldset", {}, el("legend", { text: "Pick a number" }), numbers.map((n, i) =>
-      el("label", { class: "opt" }, el("input", { type: "radio", name: "num", value: n.id, checked: i === 0 }),
-        el("span", {}, el("b", { text: n.number }), el("small", { text: n.busy ? "Answered by another agent now" : "Free to use" }))))),
-    warn, err, go);
-  box.replaceChildren(form, ...howTo, again);
-  check();
-}
-
-function fold(title, ...kids) {
-  return el("details", { class: "fold" }, el("summary", { text: title }), ...kids);
-}
-
-/** The code that turns forwarding on or off. iPhones refuse to dial these from a link, so they copy it. */
-function codeBlock(code, label) {
+function onCall() {
+  const last = words.split("\n").filter((l) => l.trim()).slice(-4).join("\n");
   return [
-    el("span", { class: "code", text: code }),
-    ANDROID
-      ? el("a", { class: "btn primary", href: "tel:" + code.replaceAll("#", "%23"), text: label })
-      : button("Copy the code", () => copy(code, "Copied. Now paste it in the Phone app."), "primary"),
+    last && { key: "words", sig: last, make: () => el("div", { class: "said" }, spokenLines(last, "Caller")) },
+    wait("on-call", last ? "Listening" : "You missed a call. I'm asking what they want"),
   ];
 }
 
-function stepForward(body) {
-  body.append(
-    el("h1", { text: "Send missed calls to Suno" }),
-    p("Dial this once from your SIM. Your phone still rings first. Suno only gets the calls you miss, decline, or can't take."),
-    el("div", { class: "stack" }, codeBlock(me.forward_on, "Open in my dialer")),
-    ANDROID
-      ? el("ol", { class: "how" }, el("li", { text: "Press call." }), el("li", { text: "Wait for the message that forwarding is on, then come back." }))
-      : el("ol", { class: "how" },
-          el("li", { text: IOS ? "Open the Phone app and tap Keypad." : "On your phone, open the dialer." }),
-          el("li", { text: IOS ? "Press and hold above the keys, tap Paste, then call." : "Type the code and press call." }),
-          el("li", { text: "Wait for the message that forwarding is on, then come back." })),
-    el("div", { class: "btns wide" }, button("Done, it's on", async () => {
-      me = await api("/forwarded", {});
-      next();
-    }, ANDROID ? "" : "primary")),
-    fold("It didn't work",
-      el("ol", { class: "how" }, el("li", { text: "Turn off Wi-Fi and dial again." }), el("li", { text: "On Android, turn off 4G calling (VoLTE) for a minute, then dial again." }), el("li", { text: "On two SIMs, dial from the one people call you on." })),
-      p("Some prepaid plans block forwarding. Your carrier's helpline can turn it on.")),
-    fold("I use Truecaller Assistant", p("A SIM forwards missed calls to one place only. This code moves them from Truecaller Assistant to Suno. Truecaller's caller ID keeps working.")),
-    fold("How do I undo this?", p("Dial " + me.forward_off + " any time. It's in Settings too."))
-  );
+const offerCard = (o) => {
+  const answer = (yes) => async () => { await api("/offer", { number: o.number, yes }); await refresh(); };
+  return { key: "offer", sig: o.text, make: () => el("div", { class: "card" }, p(o.text), row(btn("Yes", answer(true), "main"), btn("No thanks", answer(false)))) };
+};
+
+/** Draw the chat. Things already there and unchanged stay put, so a playing recording keeps playing. */
+function draw() {
+  const log = $("#log");
+  const list = items().filter(Boolean);
+  const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  const old = new Map([...log.children].map((n) => [n.dataset.key, n]));
+  let added = false;
+  const nodes = list.map((it) => {
+    const have = old.get(it.key);
+    if (have && have.dataset.sig === it.sig) return have;
+    added ||= !have;
+    const n = it.make();
+    Object.assign(n.dataset, { key: it.key, sig: it.sig });
+    return n;
+  });
+  const keep = new Set(nodes);
+  const focused = document.activeElement?.closest?.("#log > *")?.dataset.key;
+  for (const n of [...log.children]) if (!keep.has(n)) n.remove();
+  nodes.forEach((n, i) => log.children[i] !== n && log.insertBefore(n, log.children[i] || null));
+  if (focused && document.activeElement === document.body) $("button, a", nodes.find((n) => n.dataset.key === focused) || log)?.focus({ preventScroll: true });
+  if (atEnd || (added && !draw.done)) log.scrollTop = log.scrollHeight;
+  draw.done = nodes.length > 0;
+  drawQuick();
+  drawStatus();
+  drawFaces();
 }
 
-function task(done, title, ...kids) {
-  return el("div", { class: "task" + (done ? " done" : "") }, el("span", { class: "tick" }, icon("tick")), el("h2", { text: title + (done ? " (done)" : "") }), el("div", {}, ...kids));
+function drawQuick() {
+  let q = [];
+  if (!me || box?.live.some((s) => !s.decision) || box?.checking) q = [];
+  else if (settled()) {
+    if (me.paused) q.push(["Resume", () => tell("Resume")]);
+    if (box?.calls.some((c) => c.todo)) q.push(["Who called?", () => tell("Who called?")]);
+    if (me.kind !== "broker") q.push(["Ask callers something", () => { $("#say").value = "Ask "; $("#say").focus(); }]);
+  } else if (me.step === "number") {
+    if (numbers?.suno === "ready") q.push(["Get my number", takeNumber, "main"]);
+    if (numbers?.suno === "invite") q.push(["I have an invite", inviteSheet]);
+    if (numbers) q.push(["Use my own number", ownSheet]);
+  } else {
+    q.push([me.step === "forward" ? "I've dialed it" : "Check again", check, "main"], ["Hear me first", callMe]);
+    if (me.number_source === "suno") q.push(["Use my own number", ownSheet]);
+  }
+  const sig = JSON.stringify(q);
+  if (drawQuick.sig === sig) return;
+  drawQuick.sig = sig;
+  $("#quick").replaceChildren(...q.map(([text, work, cls]) => btn(text, work, cls)));
 }
 
-async function stepTry(body) {
-  const alerts = el("div");
-  const result = el("div", { "aria-live": "polite" });
-  body.append(el("h1", { text: "Try it with a real call" }), alerts, result);
-  const drawResult = () => {
-    if (me.calls_seen) {
-      result.replaceChildren(
-        task(true, "Suno answered your first call",
-          me.caller_id === "hidden"
-            ? p("Your carrier hid the caller's number from Suno, so you'll only have a number to call back when the caller gives one.", "note")
-            : p("The caller's number came through too.")),
-        el("div", { class: "btns wide" }, el("a", { class: "btn primary", href: "#calls", text: "See my calls" }))
-      );
-    } else {
-      result.replaceChildren(
-        task(false, "Miss a call", p("Ask someone to call your mobile, and don't pick up."), p("Waiting for the first call…", "waiting")),
-        el("div", { class: "btns wide" }, button("Hear Suno first: call me", async () => toast((await api("/testcall", {})).message))),
-        fold("Suno didn't answer", p("Let it ring until it stops by itself, or decline it. If callers hear a busy tone or a switched-off message, forwarding isn't on yet."), button("Show the code again", () => next("forward"))),
-        el("a", { class: "btn quiet", href: "#calls", text: "Finish later" })
-      );
-    }
+/** The forwarding code. iPhones refuse to dial these from a link, so there you copy it. */
+function codeBlock(code, name = "Copy the code") {
+  return [
+    el("div", { class: "code" }, code),
+    row(ANDROID && el("a", { class: "btn", href: "tel:" + code.replaceAll("#", "%23") }, icon("call"), "Open dialer"),
+      btn(name, () => copy(code, ANDROID ? "Copied" : "Copied. Now paste it in the Phone app."))),
+  ];
+}
+
+// ---------- a caller waiting for you ----------
+
+const DECIDED = {
+  put_through: "Putting them through to you",
+  message: "Taking a message",
+  decline: "Ending the call politely",
+  timeout: "No answer from you, so I'm taking a message",
+};
+
+function liveCard(s) {
+  const act = (text, decision, cls, ic) => btn(text, async () => { 
+    const said = (await api("/live/" + s.id, { decision })).toast;
+    await refresh();
+    const now = box.live.find((x) => x.id === s.id);
+    if (now && now.decision !== decision) toast(said); // someone or something was faster
+  }, cls, ic);
+  liveCard.ends = s.decision ? 0 : Date.now() + s.seconds_left * 1000;
+  liveCard.id = s.id;
+  const total = box.timeout_s;
+  return {
+    key: "live" + s.id,
+    sig: s.decision,
+    make: () => s.decision
+      ? el("div", { class: "card" }, waiting(DECIDED[s.decision]), ["message", "timeout"].includes(s.decision) && act("Take it after all", "put_through"))
+      : el("div", { class: "card", role: "alert" },
+          el("div", { class: "top" }, el("b", {}, s.who), el("span", { class: "soft small" }, s.vip ? "Important" : "On the line")),
+          p(s.about || "They didn't say why."),
+          s.number && p(s.number, "soft small"),
+          el("div", { class: "wave-bar" }, el("i", { "data-total": total, style: `width:${(100 * s.seconds_left) / total}%` })),
+          el("p", { class: "soft small left", "aria-live": "off" }, `I'll take a message in ${s.seconds_left}s`),
+          act("Take it", "put_through", "main", "call"),
+          row(act("Get a message", "message"), act("Decline", "decline"))),
   };
-  stepTry.refresh = drawResult;
-  drawResult();
-  await drawAlerts(alerts);
 }
 
-// ---------- alerts on this phone ----------
+setInterval(() => {
+  const card = $(`[data-key="live${liveCard.id}"]`);
+  if (!card || !liveCard.ends || !$(".left", card)) return;
+  const left = Math.max(0, Math.ceil((liveCard.ends - Date.now()) / 1000));
+  const bar = $(".wave-bar i", card);
+  bar.style.width = (100 * left) / bar.dataset.total + "%";
+  $(".left", card).textContent = left ? `I'll take a message in ${left}s` : "Taking a message";
+}, 1000);
 
-async function subscription() {
-  const reg = await navigator.serviceWorker?.getRegistration("/app/");
-  return reg?.pushManager ? reg.pushManager.getSubscription() : null;
-}
-
-async function drawAlerts(box) {
-  const canAsk = "Notification" in window && "serviceWorker" in navigator;
-  const on = canAsk && Notification.permission === "granted" && !!(await subscription().catch(() => null));
-  if (on) {
-    return box.replaceChildren(task(true, "Suno can ring this phone", el("div", { class: "btns" },
-      button("Send a test alert", async () => toast((await api("/push/test", {})).sent ? "Sent. It should ring in a few seconds." : "It didn't get through. Turn alerts off and on again.")),
-      button("Turn off", async () => { await alertsOff(); await drawAlerts(box); }))));
-  }
-  if (IOS && !INSTALLED) {
-    // An iPhone web app only gets alerts from the Home Screen, where it starts signed out.
-    // The icon opens a one-time sign-in link, so setup carries on where it stopped.
-    const { code } = await api("/signin-code", {});
-    $("#manifest").href = "/app/manifest.webmanifest?code=" + encodeURIComponent(code);
-    return box.replaceChildren(task(false, "Add Suno to your Home Screen", p("iPhones only let Suno ring you from there."),
-      el("ol", { class: "how" }, el("li", { text: "Tap Share in your browser." }), el("li", { text: "Tap Add to Home Screen." }), el("li", { text: "Open Suno from the new icon and turn on alerts." }))));
-  }
-  const blocked = canAsk && Notification.permission === "denied";
-  box.replaceChildren(task(false, "Let Suno ring this phone",
-    p(blocked ? "Alerts are blocked. Allow notifications for this site in your browser's settings, then come back."
-      : canAsk ? "You get an alert when a caller is waiting or leaves a message, even with Suno closed."
-      : "This browser can't show alerts. Open Suno in Chrome on Android, or in Safari on iPhone."),
-    canAsk && !blocked && button("Turn on alerts", async () => { await alertsOn(); await drawAlerts(box); }, "primary")));
-}
-
-async function alertsOn() {
-  beep(); // a tap is what lets the page make sound later
-  if ((await Notification.requestPermission()) !== "granted") throw new Error("Alerts are off. You can allow them in your browser's settings.");
-  const reg = await navigator.serviceWorker.ready;
-  const { public_key } = await api("/push/key");
-  const raw = atob((public_key + "===".slice((public_key.length + 3) % 4)).replace(/-/g, "+").replace(/_/g, "/"));
-  const sub = (await reg.pushManager.getSubscription()) ||
-    (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(raw, (c) => c.charCodeAt(0)) }));
-  const { endpoint, keys } = sub.toJSON();
-  await api("/push/subscribe", { endpoint, keys });
-  toast("Alerts are on");
-}
-
-async function alertsOff() {
-  const sub = await subscription().catch(() => null);
-  if (!sub) return;
-  await api("/push/unsubscribe", { endpoint: sub.endpoint });
-  await sub.unsubscribe();
+/** The first time a call shows up: bring it on screen and make a sound. */
+function announce(live) {
+  const fresh = live.filter((s) => !s.decision && !rung.has(s.id));
+  if (!fresh.length) return;
+  fresh.forEach((s) => rung.add(s.id));
+  beep();
+  navigator.vibrate?.([300, 150, 300, 150, 300]);
+  $("#scrim").hidden = true;
+  view("chat");
+  $("#log").scrollTop = $("#log").scrollHeight;
 }
 
 let audio = null;
@@ -476,240 +447,472 @@ function beep() {
   } catch (_) {}
 }
 
-// ---------- a caller waiting for you ----------
+// ---------- talking to Suno ----------
 
-const DECIDED = {
-  put_through: "Putting them through to you",
-  message: "Suno is taking a message",
-  decline: "Suno is ending the call politely",
-  timeout: "No answer, so Suno is taking a message",
-};
+function hello() {
+  if (!draft) draft = { step: "name", lines: [["suno", "Hi, I'm Suno. When you miss a call, I pick up and ask what they wanted."], ["suno", "Who should I say I work for?"]] };
+  view("chat");
+  placeholder();
+  $("#say").focus();
+}
 
-function drawLive(screens, timeout) {
-  const box = $("#live");
-  const ids = new Set(screens.map((s) => String(s.id)));
-  for (const c of [...box.children]) if (!ids.has(c.dataset.id)) c.remove();
-  for (const s of screens) {
-    if (!s.decision && !rung.has(s.id)) {
-      rung.add(s.id);
-      beep();
-      navigator.vibrate?.([300, 150, 300, 150, 300]);
-    }
-    const old = box.querySelector(`[data-id="${s.id}"]`);
-    if (old && old.dataset.state === s.decision) {
-      if (!s.decision) tick(old, s.seconds_left, timeout);
-      continue;
-    }
-    const act = (text, decision, cls) => button(text, async () => {
-      toast((await api("/live/" + s.id, { decision })).toast);
-      await refresh();
-    }, cls);
-    const back = s.decision === "message" || s.decision === "timeout";
-    const card = el("article", { class: "card screen", "data-id": s.id, "data-state": s.decision },
-      p(s.decision ? DECIDED[s.decision] : "Calling you now", "eyebrow"),
-      el("h2", { class: "who", text: s.who + (s.vip ? " (VIP)" : "") }),
-      s.about && p(s.about),
-      s.number && p(s.number, "hint"),
-      !s.decision && el("div", { class: "timer" }, el("i")),
-      !s.decision && p("", "hint left"),
-      el("div", { class: "btns wide" }, !s.decision && [act("Take it", "put_through", "primary"), act("Get a message", "message"), act("Decline", "decline")],
-        back && act("Take it after all", "put_through", "primary")));
-    old ? old.replaceWith(card) : box.prepend(card);
-    if (!s.decision) tick(card, s.seconds_left, timeout);
+function placeholder() {
+  const say = $("#say");
+  const step = !me && draft?.step;
+  say.placeholder = { name: "Your name", phone: "98765 43210" }[step] || "Message Suno";
+  say.type = step === "phone" ? "tel" : "text";
+  say.setAttribute("aria-label", { name: "Your name", phone: "Your mobile number" }[step] || "Message Suno");
+  say.autocomplete = { name: "name", phone: "tel" }[step] || "off";
+}
+
+$("#composer").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const input = $("#say");
+  const text = input.value.trim();
+  if (!text || sending) return;
+  input.value = "";
+  try {
+    await (me ? tell(text) : signUp(text));
+  } catch (e) {
+    if (!input.value) input.value = text; // nothing typed is lost
+    if (e.status !== 401) toast(e.message);
   }
-  document.title = screens.some((s) => !s.decision) ? "Call for you · Suno" : "Suno";
-}
-
-function tick(card, left, total) {
-  $(".timer i", card).style.width = (100 * left) / total + "%";
-  $(".left", card).textContent = left ? `Suno takes a message in ${left}s` : "Taking a message…";
-}
-
-// ---------- calls ----------
-
-function drawCalls() {
-  if (!me) return;
-  const list = $("#call-list");
-  const open = calls.filter((c) => c.todo);
-  const rows = filter === "open" ? open : calls;
-  const left = { number: "Pick Suno's number", forward: "Forward your missed calls", try: "Try it with a real call" }[me.step];
-  $("#unfinished").hidden = !left;
-  $("#unfinished").textContent = "Finish setup: " + left;
-  list.replaceChildren(...rows.map((c) => el("li", {},
-    el("a", { class: "row", href: "#call/" + encodeURIComponent(c.id) },
-      el("b", { text: c.who }), el("small", { text: c.line }), el("small", { class: "meta", text: when(c.at) + " · " + c.label })),
-    c.call_back && el("a", { class: "btn iconbtn", href: tel(c.call_back), "aria-label": "Call " + c.who }, icon("phone")))));
-  const empty = $("#calls-empty");
-  empty.hidden = rows.length > 0;
-  empty.replaceChildren(el("b", { text: calls.length ? "All caught up" : "No calls yet" }),
-    calls.length ? "Nobody is waiting to hear from you." : "When Suno answers a missed call, it shows up here.");
-}
-
-$(".chips").addEventListener("click", (ev) => {
-  if (!ev.target.dataset.filter) return;
-  filter = ev.target.dataset.filter;
-  document.querySelectorAll(".chips button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.filter === filter));
-  drawCalls();
 });
 
-async function drawCall(id) {
-  const box = $("#call");
-  const back = el("a", { class: "btn quiet", href: "#calls", text: "Back to calls" });
-  let c;
+async function tell(text) {
+  sending = text;
+  draw();
+  $("#log").scrollTop = $("#log").scrollHeight;
   try {
-    c = await api("/calls/" + encodeURIComponent(id));
-  } catch (e) {
-    return box.replaceChildren(back, p(e.message, "err"));
+    await api("/chat", { text });
+    await reload();
+  } finally {
+    sending = "";
+    draw();
   }
-  const mark = (text, action, cls) => button(text, async () => {
-    toast((await api(`/calls/${encodeURIComponent(id)}/${action}`, {})).message);
-    await refresh();
-    await drawCall(id);
-  }, cls);
-  const lead = c.lead && c.lead.outcome === "Lead";
-  box.replaceChildren(...keep([back, el("div", { class: "card" },
-    p(c.label, "eyebrow"), el("h1", { class: "who", text: c.who }), !lead && p(c.line),
-    el("dl", {}, c.facts.flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })])),
-    el("div", { class: "btns wide" },
-      c.call_back && el("a", { class: "btn primary", href: tel(c.call_back), text: "Call back" }),
-      c.handled !== "called_back" && c.bucket !== "ended" && mark("Mark as called back", "called_back"),
-      lead && c.handled !== "not_a_lead" && mark("Not a lead", "not_a_lead"))),
-    c.recording_url && el("div", { class: "card" }, el("h2", { text: "Recording" }), el("audio", { controls: true, preload: "none", src: c.recording_url })),
-    c.transcript && el("details", { class: "fold" }, el("summary", { text: "What was said" }), el("pre", { text: c.transcript })),
-    c.number && el("details", { class: "fold" }, el("summary", { text: "This caller" }),
-      p("VIPs are put straight through. Blocked callers are turned away."),
-      el("div", { class: "btns" }, c.relation !== "vip" && mark("Make VIP", "vip"), c.relation !== "blocked" && mark("Block", "block", "danger")))]));
+  $("#log").scrollTop = $("#log").scrollHeight;
 }
 
-// ---------- settings: each group shows its current value, and opens to change it ----------
-
-function group(id, title, now, ...kids) {
-  return el("details", { class: "fold", id }, el("summary", {}, el("span", {}, title, el("small", { text: now }))), ...kids);
+/** Two answers make an account: a name, then a mobile number. */
+async function signUp(text) {
+  draft.lines.push(["you", text]);
+  if (draft.step === "name") {
+    draft.name = text;
+    draft.step = "phone";
+    draft.lines.push(["suno", "And what's your mobile number? It's how I put calls through to you. Calls I answer are recorded and written down for you, and you can delete them any time."]);
+    placeholder();
+    return draw();
+  }
+  sending = text;
+  draw();
+  try {
+    const r = await api("/signup", { name: draft.name, phone: text, invite: localStorage.getItem(KEYS.invite) || "" });
+    sending = "";
+    store(KEYS.invite, "");
+    await signIn(r.token);
+    placeholder();
+  } catch (e) {
+    sending = "";
+    if (draft) draft.lines.push(["suno", e.message]);
+    draw();
+  }
 }
 
-async function save(body) {
-  me = await api("/me", body, "PATCH");
-  toast("Saved");
-  drawSettings();
+// ---------- setting up ----------
+
+async function takeNumber() {
+  toast("Setting up your number…");
+  me = await api("/numbers/suno", {});
+  $("#toast").hidden = true;
+  draw();
 }
 
-async function drawSettings() {
-  const openIds = [...document.querySelectorAll("#settings details[open]")].map((d) => d.id);
-  const people = el("div");
-  const alerts = el("div");
-  const invites = el("div");
-  const broker = me.kind === "broker";
-  const field = (id, label, value, attrs = {}) => [el("label", { for: id, text: label }), el("input", { id, value, ...attrs })];
-  const kinds = { screener: "Asks me, live", broker: "Takes property leads" };
-  const form = (onsubmit, ...kids) => el("form", { class: "stack", onsubmit: (ev) => { ev.preventDefault(); busy($("button[type=submit]", ev.target), () => onsubmit(ev.target)); } }, ...kids, el("button", { type: "submit", class: "primary", text: "Save" }));
-
-  $("#settings").replaceChildren(...keep([el("h1", { text: "Settings" }),
-    group("g-number", "Suno's number", me.number ? `${me.number}, ${me.number_source === "own" ? "yours" : "from Suno"}` : "Not picked yet",
-      me.number
-        ? [p("Turn forwarding on"), codeBlock(me.forward_on, "Open in my dialer"), p("Turn forwarding off"), codeBlock(me.forward_off, "Open in my dialer"),
-           el("div", { class: "btns" }, button("Change number", async () => {
-             if (!sure("change", "Your missed calls stop reaching Suno until you dial the new code. Tap again to change it.")) return;
-             me = await api("/numbers", undefined, "DELETE");
-             location.hash = "#setup";
-           }))]
-        : el("a", { class: "btn primary", href: "#setup", text: "Pick a number" })),
-    group("g-answers", "How Suno answers", kinds[me.kind] + (me.quiet_hours ? `, quiet ${me.quiet_hours}` : ""),
-      form((f) => save({ kind: new FormData(f).get("kind"), ...(broker ? {} : { screening: f.screening.checked ? "on" : "off", quiet_hours: f.quiet.value }) }),
-        el("fieldset", {}, el("legend", { text: "What should Suno do?" }), Object.entries(kinds).map(([v, t]) =>
-          el("label", { class: "opt" }, el("input", { type: "radio", name: "kind", value: v, checked: v === me.kind }), el("span", { text: t })))),
-        !broker && [
-          el("label", { class: "opt" }, el("input", { type: "checkbox", name: "screening", checked: me.screening === "on" }), el("span", {}, el("b", { text: "Check with me first" }), el("small", { text: "Off: Suno puts VIPs and emergencies through and takes messages from the rest." }))),
-          ...field("quiet", "Quiet hours, India time", me.quiet_hours, { name: "quiet", placeholder: "22:00-07:00" }),
-          p("Only emergencies get through. Leave empty for none.", "hint")])),
-    group("g-people", "People", "VIPs, contacts and blocked numbers", people),
-    group("g-you", "You", `${me.name}, ${me.phone}`,
-      form((f) => save({ name: f.name.value, phone: f.phone.value }), ...field("me-name", "Your name", me.name, { name: "name", required: true }), ...field("me-phone", "Your mobile number", me.phone, { name: "phone", type: "tel", required: true }))),
-    group("g-phone", "This phone", "Alerts, and signing in on another phone", alerts,
-      el("div", { class: "btns" }, button("Add another phone", addPhone), button("Sign out", async () => { await alertsOff().catch(() => {}); await api("/signout", {}); signedOut(); }))),
-    me.operator && group("g-invites", "Invites", "Give someone a Suno number", invites),
-    group("g-delete", "Delete my Suno", "Removes your calls, people and keys",
-      p(`Dial ${me.forward_off} first, so your missed calls stop going to Suno.`),
-      me.operator ? p("This is the account that runs the server, so it can't be deleted here.", "hint")
-        : button("Delete everything", async () => {
-            if (!sure("delete", "This can't be undone. Tap again to delete everything.")) return;
-            await api("/me", undefined, "DELETE");
-            signedOut();
-            toast("Your Suno is deleted");
-          }, "danger"))]));
-  for (const id of openIds) document.getElementById(id)?.setAttribute("open", "");
-  drawAlerts(alerts).catch(() => {});
-  drawPeople(people).catch((e) => people.replaceChildren(p(e.message, "err")));
-  if (me.operator) drawInvites(invites).catch((e) => invites.replaceChildren(p(e.message, "err")));
+async function check() {
+  await api("/check", {});
+  await reload();
 }
 
-/** Two taps for anything that can't be undone. */
-function sure(what, warning) {
-  if (sure.what === what && Date.now() - sure.at < 8000) return !(sure.what = "");
-  Object.assign(sure, { what, at: Date.now() });
-  toast(warning);
-  return false;
+async function callMe() {
+  if (!me) return toast("Tell me your name first");
+  toast((await api("/testcall", {})).message);
 }
 
-async function addPhone() {
+function inviteSheet() {
+  const code = field("Invite code", { id: "invite", autocomplete: "off", autocapitalize: "characters", required: true });
+  sheet("I have an invite", form("Use it", async () => {
+    const { ok } = await api("/invite", { code: code.input.value.trim().replace(/^.*#invite=/, "") });
+    if (!ok) throw new Error("That invite doesn't work. Each one works once.");
+    numbers = await api("/numbers");
+    close();
+  }, code));
+}
+
+function dialSheet() {
+  sheet("How to dial it",
+    el("ol", {}, (ANDROID ? ["Tap Open dialer, then the call button.", "Wait for the message that forwarding is on.", "Come back here."]
+      : [IOS ? "Copy the code, open the Phone app and tap Keypad." : "Open your phone's dialer.", IOS ? "Press and hold above the keys, tap Paste, then call." : "Type the code and press call.", "Wait for the message that forwarding is on, then come back."]).map((t) => el("li", {}, t))),
+    h2("It didn't work"),
+    p("Turn off Wi-Fi and dial again. On two SIMs, dial from the one people call you on. On Android, try with 4G calling (VoLTE) off for a minute. Some prepaid plans block forwarding, and your carrier's helpline can turn it on."),
+    h2("If you use Truecaller Assistant"),
+    p("A SIM forwards missed calls to one place only. This code moves them from Truecaller Assistant to me. Truecaller's caller ID keeps working."),
+    h2("To undo it"),
+    p(`Dial ${me.forward_off} any time.`));
+}
+
+/** Bring your own number: connect a Bolna account once, then pick from the numbers on it. */
+async function ownSheet() {
+  const options = await api("/numbers");
+  if (options.connected) return pickSheet(options.numbers);
+  const key = field("Bolna API key", { id: "key", type: "password", autocomplete: "off", required: true });
+  sheet("Use my own number",
+    p("My voice runs on Bolna, so your number connects through a Bolna account. It can be from Bolna, Plivo, Exotel, Twilio or Vobiz. You pay them directly.", "soft"),
+    el("ol", {},
+      el("li", {}, el("a", { href: "https://platform.bolna.ai/developers", target: "_blank", rel: "noopener" }, "Open Bolna's API Keys page"), " and sign in."),
+      el("li", {}, "Tap Create a new API Key, and copy it."),
+      el("li", {}, "Paste it here.")),
+    form("Find my numbers", async () => {
+      const { numbers: mine } = await api("/numbers/connect", { key: key.input.value });
+      me = await api("/me"); // a Suno number was given back just now
+      pickSheet(mine);
+    }, key, p("It's stored encrypted, and only used to set me up and answer your calls.", "soft small")));
+}
+
+function pickSheet(list) {
+  const again = btn("Check again", async () => pickSheet((await api("/numbers")).numbers));
+  const help = [h2("Not in the list?"), p("In Bolna, open Settings, then Integrations, and connect your Plivo, Exotel, Twilio or Vobiz account. To buy one, open Deploy, then My Numbers.", "soft small")];
+  if (!list.length) return sheet("Pick a number", p("Bolna is connected, but there's no phone number on that account yet."), again, help);
+  const warn = p("Another agent answers this number now. I'll replace it.");
+  const chosen = () => list.find((n) => n.id === $("[name=number]:checked").value);
+  const pick = form("Answer on this number", async () => {
+    const n = chosen();
+    if (me.number) me = await api("/numbers", undefined, "DELETE");
+    me = await api("/numbers/use", { id: n.id, replace: n.busy });
+    close();
+    view("chat");
+  }, el("div", {}, list.map((n, i) => el("label", { class: "pick" }, el("input", { type: "radio", name: "number", value: n.id, checked: i === 0 }), n.number))), warn);
+  const look = () => (warn.hidden = !chosen().busy);
+  pick.addEventListener("change", look);
+  sheet("Pick a number", pick, again, help);
+  look();
+}
+
+// ---------- alerts on this phone ----------
+
+async function subscription() {
+  const reg = await navigator.serviceWorker?.getRegistration("/app/");
+  return reg?.pushManager ? reg.pushManager.getSubscription() : null;
+}
+
+async function findAlerts() {
+  if (IOS && !INSTALLED) alerts = "home";
+  else if (!("Notification" in window && "serviceWorker" in navigator)) alerts = "none";
+  else if (Notification.permission === "denied") alerts = "blocked";
+  else alerts = Notification.permission === "granted" && (await subscription().catch(() => null)) ? "on" : "off";
+}
+
+async function setAlerts() {
+  if (alerts === "on") {
+    const sub = await subscription().catch(() => null);
+    if (sub) {
+      await api("/push/unsubscribe", { endpoint: sub.endpoint });
+      await sub.unsubscribe();
+    }
+  } else if (alerts === "home") return homeSheet();
+  else if (alerts === "none") throw new Error("This browser can't show alerts. Open Suno in Chrome on Android, or in Safari on iPhone.");
+  else {
+    beep(); // a tap is what lets the page make sound later
+    if ((await Notification.requestPermission()) !== "granted") {
+      await findAlerts();
+      throw new Error("Alerts are blocked. Allow notifications for this site in your browser's settings.");
+    }
+    const reg = await navigator.serviceWorker.ready;
+    const { public_key } = await api("/push/key");
+    const raw = atob((public_key + "===".slice((public_key.length + 3) % 4)).replace(/-/g, "+").replace(/_/g, "/"));
+    const sub = (await reg.pushManager.getSubscription()) ||
+      (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(raw, (c) => c.charCodeAt(0)) }));
+    const { endpoint, keys } = sub.toJSON();
+    await api("/push/subscribe", { endpoint, keys });
+    await api("/push/test", {});
+    toast("Alerts are on. A test one is on its way.");
+  }
+  await findAlerts();
+}
+
+const alertCard = () => ({
+  key: "alerts",
+  sig: alerts,
+  make: () => el("div", { class: "card" }, p("Should I ring this phone when a caller is waiting or leaves a message? It works with the app closed."),
+    row(btn(alerts === "home" ? "Show me how" : "Turn on alerts", async () => { await setAlerts(); draw(); }, "main"),
+      btn("Not now", () => { store(KEYS.noAlerts, "1"); draw(); }))),
+});
+
+/** An iPhone web app only gets alerts from the Home Screen, where it starts signed out.
+ *  The new icon opens a one-time sign-in link, so it carries on where this left off. */
+async function homeSheet() {
   const { code } = await api("/signin-code", {});
-  const url = location.origin + "/app/#code=" + code;
-  if (navigator.share) await navigator.share({ title: "Sign in to Suno", url }).catch(() => {});
-  else await copy(url, "Link copied. It works once, for an hour.");
+  $("#manifest").href = "/app/manifest.webmanifest?code=" + encodeURIComponent(code);
+  sheet("Add Suno to your Home Screen", p("iPhones only let me ring you from there.", "soft"),
+    el("ol", {}, ["Tap Share in your browser.", "Tap Add to Home Screen.", "Open Suno from the new icon and turn on alerts."].map((t) => el("li", {}, t))));
 }
 
-async function drawPeople(box) {
-  const rows = await api("/people");
-  const kinds = { vip: "VIP, put straight through", contact: "Known, Suno takes a message", blocked: "Blocked" };
-  const f = el("form", { class: "stack", onsubmit: (ev) => {
+// ---------- sheets ----------
+
+const h2 = (text) => el("h2", {}, text);
+
+function field(label, props) {
+  const input = el(props.rows ? "textarea" : "input", props);
+  const f = el("label", { class: "field" }, label, input);
+  f.input = input;
+  return f;
+}
+
+/** A form with its own place for what went wrong. */
+function form(action, work, ...kids) {
+  const err = el("p", { class: "error", role: "alert" });
+  const go = el("button", { type: "submit", class: "btn main" }, action);
+  return el("form", { onsubmit: async (ev) => {
     ev.preventDefault();
-    busy($("button", f), async () => {
-      await api("/people", { name: f.name.value, number: f.number.value, kind: f.kind.value });
-      await drawPeople(box);
-    });
-  } },
-    el("label", { for: "p-name", text: "Name" }), el("input", { id: "p-name", name: "name", required: true, maxlength: 100 }),
-    el("label", { for: "p-number", text: "Number" }), el("input", { id: "p-number", name: "number", type: "tel", required: true }),
-    el("fieldset", {}, el("legend", { text: "When they call" }), Object.entries(kinds).map(([v, t], i) =>
-      el("label", { class: "opt" }, el("input", { type: "radio", name: "kind", value: v, checked: !i }), el("span", { text: t })))),
-    el("button", { type: "submit", text: "Add" }));
-  box.replaceChildren(
-    me.kind === "broker" && p("In lead mode Suno takes details from everyone, so this only names callers for you.", "hint") || "",
-    el("ul", { class: "list" }, rows.map((r) => el("li", {}, el("div", { class: "row" }, el("b", { text: r.name }), el("small", { text: `${r.number} · ${kinds[r.kind]}` })),
-      el("button", { type: "button", text: "Remove", "aria-label": "Remove " + r.name, onclick: (ev) => busy(ev.currentTarget, async () => { await api("/people/" + encodeURIComponent(r.number), undefined, "DELETE"); await drawPeople(box); }) })))), f);
+    err.textContent = "";
+    go.disabled = true;
+    try {
+      await work();
+    } catch (e) {
+      err.textContent = e.message;
+    } finally {
+      go.disabled = false;
+    }
+  } }, ...kids, err, go);
 }
 
-async function drawInvites(box) {
+function sheet(title, ...kids) {
+  if ($("#scrim").hidden) sheet.from = document.activeElement;
+  $("#sheet").replaceChildren(
+    el("div", { class: "top" }, el("h1", { id: "sheet-title", tabindex: "-1" }, title), el("button", { type: "button", class: "ic", "aria-label": "Close", onclick: close }, icon("close"))),
+    ...kids.flat(Infinity).filter(Boolean));
+  $("#scrim").hidden = false;
+  $("#sheet").scrollTop = 0;
+  $("#sheet-title").focus();
+}
+
+function close() {
+  $("#scrim").hidden = true;
+  if (view.now === "me") drawPage();
+  else if (view.now === "chat") draw();
+  const back = sheet.from?.isConnected ? sheet.from : view.now === "me" && [...document.querySelectorAll("#page .li")].find((n) => n.dataset.name && n.dataset.name === sheet.from?.dataset?.name);
+  back?.focus?.();
+}
+
+$("#scrim").addEventListener("click", (ev) => ev.target.id === "scrim" && close());
+addEventListener("keydown", (ev) => {
+  if ($("#scrim").hidden) return;
+  if (ev.key === "Escape") return close();
+  if (ev.key !== "Tab") return;
+  const all = [...$("#sheet").querySelectorAll("button, a, input, textarea")].filter((n) => !n.disabled && n.offsetParent);
+  const at = all.indexOf(document.activeElement);
+  if (ev.shiftKey && at <= 0) all.at(-1).focus();
+  else if (!ev.shiftKey && at === all.length - 1) all[0].focus();
+  else return;
+  ev.preventDefault();
+});
+
+function whatsappSheet(c) {
+  const text = field("Message", { rows: 3 });
+  const first = c.who.split(",")[0];
+  text.input.value = `Hi${/^[+\d]|^Unknown/.test(first) ? "" : " " + first}, this is ${me.name}. I missed your call. Is now a good time to talk?`;
+  const digits = c.call_back.replace(/\D/g, "");
+  sheet("WhatsApp " + first, text, btn("Open WhatsApp", async () => {
+    window.open(`https://wa.me/${digits.length === 10 ? "91" + digits : digits}?text=${encodeURIComponent(text.input.value)}`, "_blank", "noopener");
+    close();
+    await mark(c, "messaged");
+  }, "main"));
+}
+
+async function callerSheet(c) {
+  const d = await api("/calls/" + encodeURIComponent(c.id));
+  const act = (action, done) => async () => { const r = await api(`/calls/${encodeURIComponent(c.id)}/${action}`, {}); close(); toast(done || r.message); await refresh(); };
+  const forget = (done) => async () => { await api("/people/" + encodeURIComponent(d.number), undefined, "DELETE"); close(); toast(done); await refresh(); };
+  sheet(c.who,
+    p(d.number ? (d.facts.find(([k]) => k === "Number") || [])[1] || d.number : "Your carrier didn't pass on this caller's number.", "soft"),
+    c.todo ? btn("I've called back", act("called_back"), "main") : d.handled && btn("Move back to waiting", act("reopen"), "main"),
+    d.lead && d.handled !== "not_a_lead" && btn("Not a lead", act("not_a_lead")),
+    d.number && [
+      d.relation === "vip" ? btn("Not important any more", forget("Saved")) : btn("Mark as important", act("vip")),
+      d.relation === "blocked" ? btn("Unblock", forget("Unblocked")) : btn("Block", act("block"), "bad"),
+    ]);
+}
+
+function questionsSheet() {
+  const save = async (questions) => { me = await api("/me", { questions }, "PATCH"); questionsSheet(); };
+  const q = field("Add a question", { id: "question", maxlength: 120, required: true, placeholder: "Which area do they want?" });
+  const list = me.questions;
+  sheet("What Suno asks", p("I always get the name, the reason and when to call back. I ask these too when they fit.", "soft"),
+    list.length > 0 && el("div", { class: "group" }, list.map((text, i) => el("div", { class: "li" }, el("span", {}, text),
+      el("button", { type: "button", class: "btn", "aria-label": "Remove " + text, onclick: (ev) => busy(ev.currentTarget, () => save(list.filter((_, j) => j !== i))) }, "Remove")))),
+    list.length < 5 ? form("Add", () => save([...list, q.input.value]), q) : p("Five is the most I can ask before callers hang up.", "soft"));
+}
+
+async function peopleSheet() {
+  const rows = await api("/people");
+  const kinds = { vip: "important", blocked: "blocked", contact: "saved" };
+  const name = field("Name", { id: "p-name", maxlength: 100 });
+  const number = field("Mobile number", { id: "p-number", type: "tel" });
+  const add = (kind) => async () => {
+    if (!name.input.value.trim() && kind === "vip") throw new Error("Add a name.");
+    await api("/people", { name: name.input.value, number: number.input.value, kind });
+    await peopleSheet();
+  };
+  peopleSheet.count = rows.length;
+  sheet("People", p(me.kind === "broker" ? "While I take property leads, I treat everyone the same. This only names callers for you." : "I always check with you when important people call, except in quiet hours. I turn blocked callers away.", "soft"),
+    rows.length ? el("div", { class: "group" }, rows.map((r) => el("div", { class: "li" }, el("span", {}, `${r.name}, ${kinds[r.kind]}`),
+      el("button", { type: "button", class: "btn", "aria-label": "Remove " + r.name, onclick: (ev) => busy(ev.currentTarget, async () => { await api("/people/" + encodeURIComponent(r.number), undefined, "DELETE"); await peopleSheet(); }) }, "Remove"))))
+      : p("Nobody yet."),
+    name, number, row(btn("Add as important", add("vip")), btn("Add as blocked", add("blocked"))));
+}
+
+function quietSheet() {
+  const [a, b] = (me.quiet_hours || QUIET).split("-");
+  const from = field("From", { id: "q-from", type: "time", value: a, required: true });
+  const to = field("To", { id: "q-to", type: "time", value: b, required: true });
+  const save = async (quiet_hours) => { me = await api("/me", { quiet_hours }, "PATCH"); close(); };
+  sheet("Quiet hours", p("I take messages without ringing you. Real emergencies still get through. Times are India time.", "soft"),
+    form("Save", () => save(`${from.input.value}-${to.input.value}`), row(from, to)),
+    me.quiet_hours && btn("Turn off", () => save("")));
+}
+
+function numberSheet() {
+  if (!me.number) return view("chat");
+  sheet("Suno's number", p(me.number),
+    me.caller_id === "hidden" && p("Your carrier hides callers' numbers from me, so I only have one to call back when they say it."),
+    p("Dial this to send me your missed calls:", "soft"), codeBlock(me.forward_on),
+    btn("Check that it works", async () => { await check(); close(); view("chat"); }),
+    p("Dial this to stop:", "soft"), codeBlock(me.forward_off, "Copy the stop code"),
+    btn("Change my number", () => sheet("Change your number?",
+      p("Your missed calls stop reaching me until you dial the new code."),
+      btn("Change it", async () => { me = await api("/numbers", undefined, "DELETE"); numbers = await api("/numbers"); close(); view("chat"); }, "bad"),
+      btn("Keep it", numberSheet, "main"))));
+}
+
+function youSheet() {
+  const name = field("Your name", { id: "y-name", value: me.name, maxlength: 60, required: true, autocomplete: "name" });
+  const phone = field("Your mobile number", { id: "y-phone", type: "tel", value: me.phone, required: true, autocomplete: "tel" });
+  sheet("You",
+    form("Save", async () => { me = await api("/me", { name: name.input.value, phone: phone.input.value }, "PATCH"); close(); toast("Saved"); }, name, phone),
+    btn("Add another phone", async () => {
+      const { code } = await api("/signin-code", {});
+      sheet("Add another phone", p("Open this link on the other phone, or type the code there. It works once, for an hour.", "soft"), el("div", { class: "code" }, code),
+        row(btn("Send the link", () => share("Sign in to Suno", `${location.origin}/app/#code=${code}`, "Link copied"), "main"), btn("Copy the code", () => copy(code, "Code copied"))));
+    }),
+    btn("Sign out", async () => {
+      const sub = await subscription().catch(() => null);
+      if (sub) await api("/push/unsubscribe", { endpoint: sub.endpoint }).catch(() => {});
+      await sub?.unsubscribe();
+      await api("/signout", {});
+      signedOut();
+    }),
+    me.operator ? p("This account runs the server, so it can't be deleted here.", "soft small")
+      : btn("Delete my account", () => sheet("Delete everything?",
+          p(`Your calls, people and number go away for good. Dial ${me.forward_off} first, so your missed calls stop coming to me.`),
+          btn("Delete everything", async () => { await api("/me", undefined, "DELETE"); signedOut(); toast("Your account is deleted"); }, "bad"),
+          btn("Keep it", youSheet, "main")), "bad"));
+}
+
+async function invitesSheet() {
   const rows = await api("/invites");
-  box.replaceChildren(p("Each invite works once. The person gets a number from your Bolna account, and their calls use your balance."),
-    button("Create an invite", async () => {
+  sheet("Invites", p("Each invite works once. The person gets a number from your Bolna account, and you pay for their calls.", "soft"),
+    btn("Create an invite", async () => {
       const { code } = await api("/invites", {});
-      const url = location.origin + "/app/#invite=" + code;
-      if (navigator.share) await navigator.share({ title: "Try Suno", url }).catch(() => {});
-      else await copy(url, "Invite link copied");
-      await drawInvites(box);
-    }, "primary"),
-    el("ul", { class: "list" }, rows.map((r) => el("li", {}, el("div", { class: "row" }, el("b", { text: r.used_by || "Not used yet" }), el("small", { text: r.used_by ? `${r.minutes} min of calls` : r.code }))))));
+      await share("Try Suno", `${location.origin}/app/#invite=${code}`, "Invite link copied");
+      await invitesSheet();
+    }, "main"),
+    rows.length > 0 && el("div", { class: "group" }, rows.map((r) => el("div", { class: "li" }, el("span", {}, r.used_by || r.code), el("span", {}, r.used_by ? `${r.minutes} min of calls` : "Not used yet")))));
+}
+
+// ---------- Suno's page ----------
+
+/** `focus` is the row that was just used: it was disabled meanwhile, so it lost the focus. */
+function drawPage(focus) {
+  if (!me) return;
+  const page = $("#page");
+  const top = page.scrollTop;
+  const focused = focus || document.activeElement?.closest?.("#page [data-name]")?.dataset.name;
+  const li = (name, now, work) => el("button", { type: "button", class: "li", "data-name": name, onclick: (ev) => busy(ev.currentTarget, work) }, el("span", {}, name), now && el("span", {}, now));
+  const toggleRow = (name, on, work) => el("button", { type: "button", class: "li", role: "switch", "aria-checked": String(on), "data-name": name, onclick: (ev) => busy(ev.currentTarget, async () => { await work(!on); drawPage(name); }) }, el("span", {}, name), el("span", { class: "switch" }));
+  const patch = (body) => async () => { me = await api("/me", body, "PATCH"); };
+  const group = (title, ...kids) => el("div", { class: "group" }, h2(title), ...kids);
+  const broker = me.kind === "broker";
+  const calls = box ? box.calls : [];
+  const left = Object.entries(box?.no_card_24h || {}).map(([k, n]) => `${n} ${k.toLowerCase()}`).join(", ");
+  page.replaceChildren(...[
+    el("div", { class: "head" }, face(48, me.paused ? "asleep" : box?.on_call ? "talking" : ""), el("div", {}, el("h1", {}, "Suno"), p(me.paused ? "Paused" : me.number ? "Answers on " + me.number : "No number yet", "soft"))),
+    group("Calls", calls.length ? calls.slice(0, 8).map((c) => li(c.who, c.todo ? when(c.at) : c.label, () => openCall(c.id))) : p("No calls yet."), left && p(`Left out in the last day: ${left}.`, "soft small")),
+    group("How Suno answers",
+      me.number && toggleRow("Answer my missed calls", !me.paused, async (on) => { await patch({ paused: !on })(); await refresh(); }),
+      !broker && toggleRow("Check with me live", me.screening === "on", (on) => patch({ screening: on ? "on" : "off" })()),
+      !broker && li("What Suno asks", me.questions.length ? `${me.questions.length} of your own` : "The basics", questionsSheet),
+      li("People", "", peopleSheet),
+      !broker && li("Quiet hours", me.quiet_hours ? me.quiet_hours.replace("-", " to ") : "Off", quietSheet),
+      toggleRow("Take property leads", broker, (on) => patch({ kind: on ? "broker" : "screener" })())),
+    group("This phone",
+      toggleRow("Alerts", alerts === "on", setAlerts),
+      toggleRow("Dark mode", document.documentElement.dataset.theme === "dark", (on) => theme(on ? "dark" : "light")),
+      el("div", { class: "li" }, el("span", {}, "Suno's colour"), el("div", { class: "colours" }, Object.entries(COLOURS).map(([name, [a]]) =>
+        el("button", { type: "button", "aria-label": name, "aria-pressed": String(colour.now === name), "data-name": name, onclick: () => { colour(name); drawPage(); } }, el("i", { style: "background:" + a })))))),
+    group("Account", li("Suno's number and code", me.number || "Not picked yet", numberSheet), li("You", me.name, youSheet), me.operator && li("Invites", "", invitesSheet)),
+  ]);
+  page.scrollTop = top;
+  if (focused) $(`[data-name="${CSS.escape(focused)}"]`, page)?.focus({ preventScroll: true });
+}
+
+function theme(name) {
+  document.documentElement.dataset.theme = name;
+  store(KEYS.theme, name);
+  $("meta[name=theme-color]").content = name === "dark" ? "#1d171a" : "#fff6f9";
+}
+
+function colour(name) {
+  colour.now = COLOURS[name] ? name : "Pink";
+  store(KEYS.colour, colour.now);
+  ["--a", "--b"].forEach((v, i) => document.documentElement.style.setProperty(v, COLOURS[colour.now][i]));
+}
+
+/** Show one call in the chat, from a notification or Suno's page. */
+function openCall(id) {
+  if (!box) return;
+  const at = box.calls.findIndex((c) => c.id === id);
+  view("chat");
+  if (at < 0) return;
+  shown = Math.max(shown, at + 1);
+  found = id;
+  draw();
+  document.getElementById("call-" + id)?.scrollIntoView({ block: "center" });
+  setTimeout(() => { found = ""; draw(); }, 4000);
 }
 
 // ---------- keeping up to date ----------
 
+async function reload() {
+  me = await api("/me");
+  await refresh();
+}
+
 async function refresh() {
-  if (!token) return;
-  const box = await api("/inbox");
-  drawLive(box.live, box.timeout_s);
-  const changed = JSON.stringify(box.calls) !== JSON.stringify(calls);
-  calls = box.calls;
-  const todo = calls.filter((c) => c.todo).length;
-  $("#badge").hidden = !todo;
-  $("#badge").textContent = todo;
-  const skipped = Object.entries(box.no_card_24h).map(([k, n]) => `${n} ${k.toLowerCase()}`);
-  $("#no-card").hidden = !skipped.length;
-  $("#no-card").textContent = "Left out in the last 24 hours: " + skipped.join(", ");
-  if (box.step !== me.step || box.calls_seen !== me.calls_seen) {
-    await reload();
-    if (!$("#setup").hidden && shownStep === "try") stepTry.refresh();
+  if (!token || !me) return;
+  if (me.step === "number" && !numbers) numbers = await api("/numbers");
+  const next = await api("/inbox");
+  if (!me) return; // signed out while waiting
+  const stepped = next.step !== me.step || next.calls_seen !== me.calls_seen;
+  const changed = JSON.stringify(next.calls) !== JSON.stringify(box?.calls);
+  box = next;
+  if (stepped) me = await api("/me");
+  if (box.on_call) words = (await api(`/calls/${encodeURIComponent(box.on_call.id)}/words`).catch(() => ({}))).transcript || "";
+  else words = "";
+  announce(box.live);
+  if (view.now === "chat") draw();
+  else {
+    drawStatus();
+    drawFaces();
+    if (view.now === "me" && changed && $("#scrim").hidden) drawPage();
   }
-  if (!$("#calls").hidden && (changed || !$("#call-list").children.length)) drawCalls();
 }
 
 function poll() {
@@ -718,28 +921,48 @@ function poll() {
     await refresh().catch(() => {});
     if (token) pollTimer = setTimeout(turn, document.hidden ? 5000 : 1500);
   };
-  turn();
+  return turn();
 }
 
 document.addEventListener("visibilitychange", () => !document.hidden && me && poll());
 
+/** Links that open the app: #code= and #token= sign this phone in, #invite= is kept until sign-up,
+ *  #call/ID comes from a notification. */
+async function followLink() {
+  const hash = location.hash.slice(1);
+  if (!hash) return;
+  history.replaceState(null, "", location.pathname);
+  const params = new URLSearchParams(hash);
+  if (params.has("invite")) store(KEYS.invite, params.get("invite"));
+  const code = params.get("code") || params.get("token");
+  if (code && !token) await useCode(code).catch((e) => toast(e.message));
+  if (hash.startsWith("call/") && me) {
+    await refresh().catch(() => {});
+    openCall(decodeURIComponent(hash.slice(5)));
+  }
+}
+addEventListener("hashchange", followLink);
+
 async function start() {
-  // Links that open the app: #code= signs this phone in once, #invite= is kept until sign-up.
-  const link = new URLSearchParams(location.hash.slice(1));
-  if (link.has("code") || link.has("invite")) history.replaceState(null, "", location.pathname);
-  if (link.has("invite")) localStorage.setItem(INVITE, link.get("invite"));
   try {
     if (token) await signIn(token);
-    else if (link.has("code")) await useCode(link.get("code"));
   } catch (e) {
-    if (link.has("code")) toast(e.message);
-    else if (e.status !== 401) {
+    if (e.status !== 401) {
       toast(e.message); // offline: keep the sign-in and try again
       return setTimeout(start, 3000);
     }
   }
-  route();
+  if (!token) view("meet");
+  await followLink();
 }
 
+$("#hello").addEventListener("click", hello);
+$("#have").addEventListener("click", signInSheet);
+$("#who").addEventListener("click", () => (me ? view("me") : toast("Tell me your name first")));
+$("#back").addEventListener("click", () => { view("chat"); $("#who").focus(); });
+$("#callme").addEventListener("click", (ev) => busy(ev.currentTarget, callMe));
+for (const [id, name] of [["callme", "call"], ["send", "up"], ["back", "back"]]) $("#" + id).append(icon(name));
+colour(localStorage.getItem(KEYS.colour));
+theme(document.documentElement.dataset.theme);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/app/sw.js", { scope: "/app/" }).catch(() => {});
 start();

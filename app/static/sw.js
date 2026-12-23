@@ -1,10 +1,13 @@
 // Suno service worker: makes the app installable, opens instantly, and focuses it from a call alert.
 // It never caches /api: live calls and the call log are always fresh.
-const CACHE = "suno-shell-v4";
+const CACHE = "suno-shell-v5";
 const SHELL = [
   "/app/",
   "/app/static/app.css",
+  "/app/static/face.js",
   "/app/static/app.js",
+  "/app/static/fonts/pixelify-sans.woff2",
+  "/app/static/fonts/google-sans-flex.woff2",
   "/app/static/icon-192.png",
 ];
 
@@ -47,7 +50,7 @@ self.addEventListener("push", (e) => {
   } catch (_) {}
   let title, opts;
   if (msg.type === "screen") {
-    title = (msg.who || "Someone") + (msg.vip ? " (VIP)" : "") + " is calling";
+    title = (msg.who || "Someone") + (msg.vip ? " (important)" : "") + " is calling";
     opts = {
       body: (msg.about ? msg.about + "\n" : "") + "Suno takes a message in " + (msg.timeout_s || 25) + "s",
       tag: "screen-" + msg.id,
@@ -58,7 +61,7 @@ self.addEventListener("push", (e) => {
         { action: "put_through", title: "Take it" },
         { action: "message", title: "Get a message" },
       ],
-      data: { path: "/push/decide", key: "decision", id: msg.id, url: "/app/#calls" },
+      data: { path: "/push/decide", key: "decision", id: msg.id, url: "/app/" },
     };
   } else if (msg.type === "lead" || msg.type === "summary") {
     title = msg.title;

@@ -101,7 +101,7 @@ def test_a_test_call_shows_as_one_and_never_rings(world):
 
 def test_vip_and_block_from_a_call(world):
     world.client.post(HOOK, json=execution())
-    assert "VIP" in world.do("/calls/exec-1/vip").json()["message"]
+    assert "important" in world.do("/calls/exec-1/vip").json()["message"]
     assert world.get("/calls/exec-1")["relation"] == "vip"
     world.do("/calls/exec-1/block")
     assert world.get("/people") == [{"number": "+919900000044", "name": "Riya", "kind": "blocked"}]
@@ -220,3 +220,12 @@ def test_turning_alerts_off_only_works_on_your_own_phone(world):
     assert world.do("/push/test").json()["sent"] == 1
     world.do("/push/unsubscribe", PHONE)
     assert world.do("/push/test").json()["sent"] == 0
+
+
+def test_the_live_card_goes_away_when_the_call_is_over(world):
+    world.get("/inbox")
+    world.client.post(ASK, json=ASKED)
+    world.do("/live/1", {"decision": "put_through"})
+    assert len(world.get("/inbox")["live"]) == 1
+    world.client.post(HOOK, json=execution())
+    assert world.get("/inbox")["live"] == []

@@ -36,26 +36,41 @@ def caller_vars(
     now: datetime | None = None,
     number: str = "",
     screening: str = "on",
+    questions: list[str] | None = None,
+    returned: bool = False,
+    check: bool = False,
 ) -> dict[str, str]:
     now = (now or datetime.now(TZ)).astimezone(TZ)
     try:
         quiet = in_window(now.time(), parse_window(quiet_window))
     except ValueError:
         quiet = False
+    vip = bool(contact and contact.vip) and not returned
+    # Important people always get to ask, even when the owner turned live checks off. Nobody does in quiet
+    # hours, or when the owner was just tried.
+    live = (screening == "on" or vip) and not quiet and not returned and not check
     base = {
         "local_time": now.strftime("%A %I:%M %p"),
         "quiet_hours": "yes" if quiet else "no",
         # Live screening: Suno asks the owner in the app before deciding. The ask_owner tool
         # sends caller_number back to us, so the owner sees who is on the line.
-        "screening": "on" if screening == "on" else "off",
+        "screening": "on" if live else "off",
+        "returned": "yes" if returned else "no",
+        "questions": "; ".join(questions or []) or "nothing extra",
         "caller_number": number or "unknown",
     }
     if contact is None:
-        return {"caller_name": "", "relation": "unknown", "is_vip": "no", "greeting": "Hi there", **base}
+        return {
+            "caller_name": "",
+            "relation": "check" if check else "unknown",
+            "is_vip": "no",
+            "greeting": "Hi there",
+            **base,
+        }
     return {
         "caller_name": contact.name,
         "relation": contact.relation,
-        "is_vip": "yes" if contact.vip else "no",
+        "is_vip": "yes" if vip else "no",
         "greeting": f"Hi {contact.name}",
         **base,
     }

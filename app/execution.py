@@ -33,6 +33,8 @@ class CallSummary:
     caller_org: str = ""
     bucket: str = ""
     reason: str = ""
+    details: str = ""
+    unsure: str = ""
     urgency: str = ""
     callback_number: str = ""
     caller_is_ai: str = ""
@@ -112,6 +114,8 @@ def parse_execution(payload: dict[str, Any]) -> CallSummary:
         caller_org=_value(ex.get("caller_org"), "subjective"),
         bucket=_normalize_bucket(_value(ex.get("call_bucket")), transferred),
         reason=_value(ex.get("reason"), "subjective"),
+        details=_value(ex.get("details"), "subjective"),
+        unsure=_value(ex.get("unsure"), "subjective"),
         urgency=_value(ex.get("urgency")),
         callback_number=_value(ex.get("callback_number"), "subjective"),
         caller_is_ai=_value(ex.get("caller_is_ai")),
@@ -129,6 +133,8 @@ def parse_execution(payload: dict[str, Any]) -> CallSummary:
                 "caller_org",
                 "call_bucket",
                 "reason",
+                "details",
+                "unsure",
                 "urgency",
                 "callback_number",
                 "caller_is_ai",

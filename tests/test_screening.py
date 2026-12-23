@@ -1,7 +1,7 @@
 from agent.config import ask_owner_tool, build_agent_payload
 from app.db import make_sessionmaker
 from app.screening import Screener, screen_key
-from tests.conftest import ASK
+from tests.conftest import ASK, HOOK, execution
 
 
 def screener(tmp_path, reached=True, **kw):
@@ -59,6 +59,54 @@ def test_missing_call_id_still_asks_the_owner():
     assert screen_key(1, "", "", "+91980", "Rahul").startswith("1:nokey:")
     assert screen_key(1, "", "", "+91", "R", now=0) != screen_key(1, "", "", "+91", "R", now=601)
     assert screen_key(1, "", "", "+91", "R", now=0) != screen_key(2, "", "", "+91", "R", now=0)
+
+
+def test_a_transfer_nobody_picked_up_does_not_ring_again(world):
+    """The owner's phone forwards it back to Suno. Asking or transferring again would go in circles."""
+    world.get("/inbox")
+    first = {"call_sid": "s1", "who": "Rahul", "about": "x", "caller_number": "+919811111111"}
+    world.client.post(ASK, json=first)
+    look = {"headers": {"Authorization": "Bearer lookup-secret"}}
+    number = {"contact_number": "+919811111111"}
+    assert world.client.get("/lookup", params=number, **look).json()["returned"] == "no"
+    world.do("/live/1", {"decision": "put_through"})
+    assert world.client.post(ASK, json=first).json()["owner_decision"] == "put_through"  # the same call still goes
+
+    back = world.client.get("/lookup", params=number, **look).json()
+    assert (back["returned"], back["screening"], back["is_vip"]) == ("yes", "off", "no")
+    again = world.client.post(ASK, json={**first, "call_sid": "s2"}).json()
+    assert again["owner_decision"] == "message" and "Don't transfer" in again["instruction"]
+    assert len(world.get("/inbox")["live"]) == 1
+
+
+def test_an_emergency_transfer_that_comes_back_is_spotted_too(world):
+    world.client.post(HOOK, json=execution("in-progress"))  # still going when the same number "calls" again
+
+    def returned(number, execution_id):
+        params = {"contact_number": number, "execution_id": execution_id}
+        r = world.client.get("/lookup", params=params, headers={"Authorization": "Bearer lookup-secret"})
+        return r.json()["returned"]
+
+    assert returned("+919900000044", "exec-2") == "yes"
+    assert returned("+919900000044", "exec-1") == "no"  # that is the call itself
+    assert returned("+919811111111", "exec-3") == "no"
+    world.client.post(HOOK, json=execution())
+    assert returned("+919900000044", "exec-4") == "no"
+
+
+def test_important_people_can_always_ask_except_in_quiet_hours(world):
+    world.do("/people", {"number": "9811111111", "name": "Aai", "kind": "vip"})
+    world.do("/me", {"screening": "off"}, method="PATCH")
+
+    def asks(number):
+        r = world.client.get(
+            "/lookup", params={"contact_number": number}, headers={"Authorization": "Bearer lookup-secret"}
+        )
+        return r.json()["screening"]
+
+    assert (asks("9811111111"), asks("9822222222")) == ("on", "off")
+    world.do("/me", {"quiet_hours": "00:00-23:59"}, method="PATCH")
+    assert asks("9811111111") == "off"
 
 
 def test_unfilled_placeholders_are_ignored(world):

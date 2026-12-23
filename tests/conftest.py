@@ -29,6 +29,7 @@ class FakeBolna:
         self.agents: dict[str, dict] = {}
         self.dispositions: dict[str, list[dict]] = {}
         self.calls: list[tuple] = []
+        self.live: dict[str, dict] = {}  # calls still going, for get_execution
         self.fail: dict[str, int] = {}  # method name -> HTTP status to fail with
 
     def _check(self, method: str) -> None:
@@ -78,8 +79,13 @@ class FakeBolna:
         self._number(number_id)["agent_id"] = None
 
     def make_call(self, agent_id, to, from_number=None, user_data=None):
+        self._check("make_call")
         self.calls.append((agent_id, to))
+        self.user_data = user_data
         return {"execution_id": f"test-{len(self.calls)}"}
+
+    def get_execution(self, execution_id):
+        return self.live.get(execution_id)
 
     def _number(self, number_id):
         return next(n for n in self.numbers if n["id"] == number_id)

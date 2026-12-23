@@ -11,7 +11,7 @@
 
 ## Why keep-alive matters
 
-When a call starts, Bolna asks `/lookup` who is calling and waits only a few seconds. If Render is asleep, the lookup misses that window and Suno greets the caller without knowing who they are, so a VIP gets treated as unknown. A ping every 10 minutes keeps the app awake.
+When a call starts, Bolna asks `/lookup` who is calling and waits only a few seconds. If Render is asleep, the lookup misses that window and Suno greets the caller without knowing who they are, so someone important gets treated as unknown. A ping every 10 minutes keeps the app awake.
 
 Set it up on cron-job.org: new cron job, URL `https://<your-app>.onrender.com/health`, every 10 minutes.
 

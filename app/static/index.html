@@ -1,83 +1,58 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0f766e">
+<meta name="theme-color" content="#1d171a">
 <title>Suno</title>
 <link rel="manifest" id="manifest" href="/app/manifest.webmanifest">
 <link rel="icon" href="/app/static/icon-192.png">
 <link rel="apple-touch-icon" href="/app/static/icon-192.png">
 <link rel="stylesheet" href="/app/static/app.css">
+<script>document.documentElement.dataset.theme = localStorage.getItem("suno.theme") || "dark";</script>
 </head>
 <body>
-<header class="top">
-  <img src="/app/static/icon-192.png" alt="" width="28" height="28">
-  <span class="brand">Suno</span>
-  <span id="conn" class="pill" hidden>Offline</span>
-</header>
-
-<main id="main" tabindex="-1">
-  <!-- Calls waiting for a decision. Above every view, so a caller is never missed. -->
-  <div id="live" aria-live="assertive"></div>
-
-  <!-- first visit: who you are, and what Suno should do -->
-  <section id="start" class="view" hidden>
-    <h1>Suno answers the calls you miss</h1>
-    <p class="lead-in">It finds out who's calling and why, then tells you on this phone. You keep your own number.</p>
-    <form id="signup" class="stack">
-      <label for="su-name">Your name</label>
-      <input id="su-name" autocomplete="name" maxlength="60" required>
-      <p class="hint">Suno says this to callers.</p>
-      <label for="su-phone">Your mobile number</label>
-      <input id="su-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="98765 43210" required>
-      <fieldset>
-        <legend>What should Suno do?</legend>
-        <label class="opt"><input type="radio" name="kind" value="screener" checked>
-          <span><b>Ask me, live</b><small>The caller waits while you choose: take it, get a message, or decline.</small></span></label>
-        <label class="opt"><input type="radio" name="kind" value="broker">
-          <span><b>Take property leads</b><small>For brokers. Suno gets the name, area, budget and callback time, and sends you a card.</small></span></label>
-      </fieldset>
-      <p id="su-err" class="err" role="alert"></p>
-      <button class="primary" type="submit">Continue</button>
-      <p class="hint">Calls Suno answers are recorded and written down for you. You can delete everything from Settings.</p>
-    </form>
-    <details class="fold">
-      <summary>I already have Suno</summary>
-      <form id="signin" class="stack">
-        <label for="si-code">Sign-in code</label>
-        <input id="si-code" autocomplete="off" autocapitalize="off" required>
-        <p class="hint">On your other phone, open Settings, then This phone, then Add another phone.</p>
-        <p id="si-err" class="err" role="alert"></p>
-        <button type="submit">Sign in</button>
-      </form>
-    </details>
-  </section>
-
-  <!-- setup: drawn by app.js, one step at a time -->
-  <section id="setup" class="view" hidden></section>
-
-  <section id="calls" class="view" hidden>
-    <a id="unfinished" class="banner" href="#setup" hidden></a>
-    <div class="chips" role="group" aria-label="Show">
-      <button data-filter="open" aria-pressed="true">To do</button>
-      <button data-filter="all" aria-pressed="false">All calls</button>
+<main id="app">
+  <section class="view" id="meet" hidden>
+    <div class="mid">
+      <span data-face="80"></span>
+      <h1 tabindex="-1">Meet Suno</h1>
+      <p class="soft">It answers the calls you miss, asks what they wanted, and messages you.</p>
     </div>
-    <ul id="call-list" class="list"></ul>
-    <div id="calls-empty" class="empty" hidden></div>
-    <p id="no-card" class="hint" hidden></p>
+    <div class="end">
+      <button class="btn main" id="hello" type="button">Say hello</button>
+      <p class="soft small">You keep your own number.</p>
+      <button class="link" id="have" type="button">I already have Suno</button>
+    </div>
   </section>
 
-  <section id="call" class="view" hidden></section>
-  <section id="settings" class="view" hidden></section>
+  <section class="view" id="chat" hidden>
+    <header>
+      <button id="who" type="button" aria-label="Open Suno's page">
+        <span data-face="32"></span>
+        <span><b>Suno</b><small id="stat" role="status"></small></span>
+      </button>
+      <button class="ic tone" id="callme" type="button" aria-label="Have Suno call you"></button>
+    </header>
+    <div id="log" role="log" tabindex="-1" aria-label="Chat with Suno"></div>
+    <div id="foot">
+      <div id="quick"></div>
+      <form class="composer" id="composer">
+        <input id="say" aria-label="Message Suno" placeholder="Message Suno" autocomplete="off" maxlength="500" enterkeyhint="send">
+        <button class="ic" id="send" type="submit" aria-label="Send"></button>
+      </form>
+    </div>
+  </section>
+
+  <section class="view" id="me" hidden>
+    <header><button class="ic" id="back" type="button" aria-label="Back to chat"></button></header>
+    <div id="page"></div>
+  </section>
+
+  <div id="scrim" hidden><div id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title"></div></div>
+  <div id="toast" role="status" hidden></div>
 </main>
-
-<nav class="tabs" id="tabs" aria-label="Main" hidden>
-  <a href="#calls" data-tab="calls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg>Calls<b id="badge" class="badge" hidden></b></a>
-  <a href="#settings" data-tab="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Settings</a>
-</nav>
-
-<div id="toast" class="toast" role="status" hidden></div>
+<script src="/app/static/face.js" defer></script>
 <script src="/app/static/app.js" defer></script>
 </body>
 </html>
